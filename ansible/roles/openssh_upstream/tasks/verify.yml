@@ -1,79 +1,29 @@
 ---
-- name: Inspect installation build record
-  ansible.builtin.stat:
-    path: '{{ openssh_prefix }}/BUILD-INFO'
-    follow: false
-  register: openssh_record_stat
+# Reuse exactly the same verification as for the staged installation.
+- name: Verify the root-owned installed tree
+  ansible.builtin.include_tasks: check_tree.yml
+  vars:
+    openssh_check_tree: '{{ openssh_prefix }}'
+    openssh_check_owner: 0
 
-- name: Refuse to adopt an unrecorded installation
-  ansible.builtin.assert:
-    that:
-      - openssh_record_stat.stat.isreg | default(false)
-      - openssh_record_stat.stat.uid | default(-1) == 0
-      - openssh_record_stat.stat.mode | default('') == '0644'
-    fail_msg: 'Unrecognized existing prefix. Inspect it manually; this role will not overwrite it.'
-
-- name: Read non-secret installation build record
-  ansible.builtin.slurp:
-    src: '{{ openssh_prefix }}/BUILD-INFO'
-  register: openssh_record
-
-- name: Require matching recorded release provenance and passing unit tests
-  ansible.builtin.assert:
-    that:
-      - ('version=' ~ openssh_release.version) in (openssh_record.content | b64decode).splitlines()
-      - ('source_sha256=' ~ openssh_release.sha256) in (openssh_record.content | b64decode).splitlines()
-      - ('source_signer=' ~ openssh_release.signer) in (openssh_record.content | b64decode).splitlines()
-      - '"unit_tests=passed" in (openssh_record.content | b64decode).splitlines()'
-      - not (openssh_run_full_tests | bool) or 'full_regression_tests=passed' in (openssh_record.content | b64decode).splitlines()
-    fail_msg: 'Build record differs from requested release or test policy. Do not overwrite; inspect the existing installation.'
-
-- name: Check required installed executables
-  ansible.builtin.stat:
-    path: '{{ openssh_prefix }}/{{ item }}'
-    follow: false
-  loop: [bin/ssh, bin/ssh-keygen, bin/ssh-agent, bin/ssh-add, bin/scp, bin/sftp, sbin/sshd, libexec/sshd-auth, libexec/sshd-session]
-  register: openssh_installed_bins
-
-- name: Require executable root-owned regular files
-  ansible.builtin.assert:
-    that:
-      - item.stat.isreg | default(false)
-      - item.stat.uid | default(-1) == 0
-      - item.stat.mode | default('') == '0755'
-  loop: '{{ openssh_installed_bins.results }}'
-  loop_control:
-    label: '{{ item.item }}'
-
-- name: Check installed client version
-  ansible.builtin.command:
-    argv: ['{{ openssh_prefix }}/bin/ssh', -V]
-  register: openssh_installed_version
-  changed_when: false
-  failed_when: openssh_installed_version.rc != 0 or not openssh_installed_version.stderr.startswith('OpenSSH_' ~ openssh_release.version ~ ',')
-
-- name: Verify compiled hybrid algorithm capabilities
-  ansible.builtin.command:
-    argv: ['{{ openssh_prefix }}/bin/ssh', -Q, '{{ item.query }}']
-  loop:
-    - {query: kex, required: mlkem768x25519-sha256}
-    - {query: key, required: ssh-mldsa44-ed25519}
-    - {query: sig, required: ssh-mldsa44-ed25519}
-  register: openssh_installed_query
-  changed_when: false
-  failed_when: openssh_installed_query.rc != 0 or item.required not in openssh_installed_query.stdout_lines
-
-- name: Report verified capability (not network authentication)
+- name: Report verified installation and what it does not establish
   ansible.builtin.debug:
-    msg:
-      version: '{{ openssh_installed_version.stderr }}'
-      prefix: '{{ openssh_prefix }}'
-      build_record: '{{ (openssh_record.content | b64decode).splitlines() }}'
-      service_changes: none
-      network_authentication: not tested
+    msg: |-
+      VERIFIED: {{ openssh_installed_version.stderr }}
+      Installed at: {{ openssh_prefix }}
+      Build record matches release, platform, prefix and test policy; runtime libraries resolve.
+      Compiled client capabilities: ML-KEM + X25519; ML-DSA-44 + Ed25519 keys/signatures.
+      No server started or replaced, no new keys, no PATH change.
+      To use the new client explicitly: {{ openssh_prefix }}/bin/ssh -V
+      Actual host/user authentication and enforced server policy: NOT tested.
+
+- name: Show full build provenance record with -v
+  ansible.builtin.debug:
+    msg: '{{ (openssh_record.content | b64decode).splitlines() }}'
+    verbosity: 1
 
 - name: Remove temporary build only after verification succeeds
   ansible.builtin.file:
     path: '{{ openssh_build_dir.path }}'
     state: absent
-  when: openssh_build_dir is defined and not openssh_keep_build | bool
+  when: openssh_build_dir is defined and not (openssh_keep_build | bool) and not ansible_check_mode

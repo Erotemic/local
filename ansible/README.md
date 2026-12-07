@@ -5,13 +5,96 @@ runtime dependency. Use ordinary Ansible inventory and variables. The public
 role must not contain personal inventories, credentials, known-host records,
 private hostnames, authorization relationships, or machine-specific reports.
 
+## Normal local setup
+
+Once the base environment (`init.sh`, uv, and sudo access) is ready:
+
+```sh
+cd ~/local/ansible
+
+# Dry run: inspect, validate and plan (no sudo password for the OpenSSH role).
+bash run_provision.sh --check --diff
+
+# Apply: request the sudo password only when explicitly requested.
+bash run_provision.sh -K
+
+# With passwordless sudo:
+bash run_provision.sh
+```
+
+`run_provision.sh` is a small, editable shell recipe rather than a custom CLI.
+It uses uv to run standard Ansible. The `-K` flag is the ordinary Ansible
+option for prompting for the sudo password; it is **not** forced by the script.
+Run as your regular user, not with sudo. The wrapper uses the built-in default
+callback in YAML result format, hides skipped task/host results and shows the
+source path of failed tasks. It does not suppress warnings or errors, and it
+forwards all Ansible options as written. Add `-v` for detailed raw probe results.
+`--syntax-check` validates syntax and `--list-tasks` lists static tasks (dynamic
+includes are expanded only during execution).
+
+`provision.yml` is the editable desired state of the local machine. Nothing is
+invoked automatically by `init.sh`. Add or remove roles there as the local
+setup evolves. Roles should be idempotent, independently reusable and explicit
+about their privileges, decisions and verification limits.
+
+### How to read an Ansible role
+
+Start at `provision.yml`, which runs the chosen roles. For OpenSSH, read these
+files in `roles/openssh_upstream/` in order:
+
+| File | Responsibility |
+| --- | --- |
+| `defaults/main.yml` | Public options, pinned upstream release, dependency list |
+| `tasks/main.yml` | Explain mode, inspect, then optionally plan/install |
+| `tasks/inspect.yml` | Read-only OS, package and PATH inspection |
+| `tasks/inspect_installation.yml` | Same version/capability probes for stock and parallel installations |
+| `tasks/install.yml` | Validate platform and paths, choose reuse, download or build |
+| `tasks/dependencies.yml` | Simulate apt and reject unsafe transactions |
+| `tasks/build.yml`, `tasks/export.yml` | Install dependencies, build unprivileged, save a clean reusable archive |
+| `tasks/binary.yml` | Copy or download an explicitly pinned archive, check and extract unprivileged |
+| `tasks/validate_tree.yml`, `tasks/check_tree.yml` | Verify staging types, permissions, provenance, linkage and algorithms |
+| `tasks/publish.yml` | Publish validated tree as root without replacement |
+| `files/build-openssh.sh`, `files/fetch-openssh-source.sh` | Internal source authentication, build and staging recipes |
+| `openssh_release_pin.sh` | Prepare a new release pin for manual review |
+| `tasks/verify.yml` | Read build record, check permissions, version and compiled capabilities |
+
+A few standard Ansible concepts used here:
+
+- `register` saves the result of a task (e.g. `stdout_lines` and `rc` for a command).
+- `when` is a condition controlling whether a task runs. `ansible_check_mode`
+  is true during `--check`.
+- `changed_when: false` marks a probe as read-only. `check_mode: false` on such
+  a probe means it is deliberately executed even in a dry run, not that the
+  rest of the playbook stops honoring dry-run mode.
+- `become: true` uses sudo for a particular task. Do not escalate the whole
+  playbook; OpenSSH must be built as an ordinary user.
+- `include_tasks` runs a named task file when reached; `import_tasks` brings
+  its tasks into the playbook statically. Neither runs an external program.
+
+### What dry run means here
+
+The OpenSSH role inspects the stock and requested installation, validates
+platform and path safety, and explains whether it would download, build or reuse the
+pinned release. If a build is needed, it runs an unprivileged `apt-get -s`
+against **cached** metadata, prints proposed package installations/upgrades,
+and rejects transactions proposing stock OpenSSH changes or removals. If the
+prefix already exists, it runs the normal read-only verification instead.
+For a binary plan the role checks the manifest pin and hashes a matching local
+archive if present, without downloading anything.
+No apt refresh, package installation, source or binary download, build, publication or
+cleanup runs in check mode. The package simulation can be incomplete if apt
+configuration is not readable or metadata is stale; apply repeats preflight
+with its normal privileges and metadata refresh/check. The dry run cannot
+establish source authenticity, build success or live authentication for a
+not-yet-installed release. uv may cache Ansible itself during a dry run.
+
 ## OpenSSH: inspect first, install explicitly
 
 The first role, `openssh_upstream`, is intended for Ubuntu 22.04 LTS and 24.04
 LTS. It reports stock package versions/candidates, the PATH-selected client,
 stock and pinned executable versions, and compiled hybrid/PQ algorithms. It
 can also install a pinned, signed portable OpenSSH release in
-`/opt/openssh/<version>`. It never switches the default client or daemon.
+`/opt/openssh/<artifact-id>`. It never switches the default client or daemon.
 
 The playbook defaults to read-only inspection. Run it as an ordinary user;
 only the apt and publication tasks use become. Ansible needs Python on the
@@ -36,7 +119,8 @@ uvx --from 'ansible-core>=2.18,<2.21' ansible-playbook \
 `-K` prompts for the privilege escalation password; omit it for passwordless
 sudo. Do not use global `-b`/`--become`, since the source build is unprivileged.
 If Ansible is already installed, use `ansible-playbook` directly. Check mode
-is inspection only; it does not simulate the full build or apt transaction.
+uses the read-only planning path described above; it does not perform the
+build or refresh apt metadata.
 
 For a remote machine, use your existing working SSH configuration and
 pre-established host trust. For example, replace `server.example` with a host
@@ -64,13 +148,13 @@ portable release page:
 - https://www.openssh.org/portable.html
 - https://github.com/openssh/openssh-portable/tree/V_10_6_P2
 
-The build helper downloads the official tarball, detached signature, and
+For a source build, the build helper downloads the official tarball, detached signature, and
 public signing key, verifies the SHA-256 and signature with the pinned
 fingerprint, and only then extracts and builds. It runs `make unit`, checks
 for the required hybrid algorithms, and stages with upstream's
 `make install-nokeys`. It does not use sudo. Ansible handles dependency
 installation and publishes the staged tree using a no-clobber rename into a
-root-owned versioned prefix. No third-party package repository is added.
+root-owned versioned prefix. No third-party package repository is added. A binary download uses an explicitly approved archive from a trusted build instead of compiling.
 
 The installation contains both client and passive server binaries and their
 helpers. No service is created, started, stopped, restarted or enabled by the
@@ -82,7 +166,7 @@ authentication is not supported by this recipe). Ubuntu's downstream patches
 are not included. The build links against system libraries, including OpenSSL;
 no replacement OpenSSL is installed.
 
-Apt may install/update supporting libraries. The dependency transaction is
+Source builds may install/update supporting libraries through apt. The dependency transaction is
 simulated and rejected if it would modify stock OpenSSH packages or remove
 packages. Ansible's apt `policy_rc_d: 101` and `NEEDRESTART_MODE=l` reduce the
 risk of automatic service restarts, but do not make arbitrary package
@@ -95,11 +179,169 @@ provenance metadata, not a fresh cryptographic verification of installed
 binaries. Unknown prefixes, including ones created with a different build
 record format, are rejected. Successful build directories are removed unless
 requested; failures retain the build directory (printed by Ansible) and logs.
+Ansible does not stream subprocess output while a command runs. The build
+helper writes `progress.log` and phase logs to that directory; use `tail -F`
+from another terminal on the managed machine to follow them.
+
+### Prefer binaries, retain the source fallback
+
+The normal entry point is unchanged:
+
+```sh
+cd ~/local/ansible
+bash run_provision.sh --check --diff
+bash run_provision.sh -K
+```
+
+`auto` selects, in order:
+
+1. A verified existing installation of the requested version/platform.
+2. An approved archive already in the managed user's local artifact cache.
+3. A download from the approved HTTPS URL, if configured.
+4. A source build from the signed upstream release if no matching approved
+   binary is available (no pin, or digest-only pin with no cached file).
+
+A corrupt cache, failed download, wrong digest, malformed pin or failed binary
+validation stops the run. It does not silently switch to source. To bypass
+an unavailable or broken binary deliberately, select `source`. Binary-only
+mode fails instead of compiling. Source mode reuses a verified existing
+installation unless explicitly asked to make a new archive.
+
+```sh
+# Never compile; use an approved cached/downloadable archive (or reuse).
+bash run_provision.sh -K -e openssh_install_method=binary
+
+# Skip binary lookup; build if the requested install is absent.
+bash run_provision.sh -K -e openssh_install_method=source
+
+# Make a fresh artifact, even if the requested install already exists.
+bash run_provision.sh -K -e openssh_export_binary=true
+```
+
+The role still provisions a pinned parallel installation, not an automatic
+upgrade of the distribution package. Prefer supported native packages once
+those meet the requirements. No third-party package repository is added.
+
+#### Build once, reuse manually
+
+A build and its archive are tied to the exact OpenSSH release, Ubuntu release,
+and `dpkg --print-architecture` (not the kernel architecture). The four
+primary targets are Jammy/Noble, amd64/arm64. The recipe also accepts armhf
+but there is no tested armhf binary. Every source build automatically leaves
+an archive in the managed user's `~/.cache/local/openssh-artifacts/` (not the
+public checkout). The filename contains the release/platform ID and SHA-256;
+Ansible prints its full path and a ready-to-copy YAML manifest entry. Build
+logs are retained on failure, or with `openssh_keep_build=true`.
+
+After a successful source build on a compatible machine:
+
+1. Review the build and test results. If needed, run full upstream regressions
+   with `-e openssh_run_full_tests=true -e openssh_export_binary=true`. The
+   already installed prefix must satisfy the requested test policy; for a
+   first full-regression artifact, use a clean compatible builder. Full
+   regressions may need extra tools or environment setup.
+2. Copy the printed manifest entry into `openssh_binary_artifacts` in
+   `roles/openssh_upstream/defaults/main.yml`, preserving any other platform
+   entries. Commit the reviewed digest, **not** the archive or host reports.
+3. Either manually copy the archive (keep its exact filename) into the same
+   relative cache directory on other compatible hosts, or manually upload
+   it to a trusted HTTPS location and add its exact URL to the manifest.
+4. Pull the reviewed Git changes on the other machines and run the normal
+   provisioning command. Check mode explains the choice before applying.
+
+For example, to transfer the archives manually to a host you administer,
+use its existing trusted SSH configuration. Replace `server.example` with
+that host's alias; only transfer the matching reviewed archive(s).
+
+```sh
+# List archives from previous source builds.
+ls -lh ~/.cache/local/openssh-artifacts/
+# Create the cache on the receiving machine.
+ssh server.example 'mkdir -p ~/.cache/local/openssh-artifacts && chmod 700 ~/.cache/local/openssh-artifacts'
+# Copy the exact approved archive printed by the build (select the file).
+# scp ~/.cache/local/openssh-artifacts/openssh-VERSION-PLATFORM-SHA256.tar.gz server.example:.cache/local/openssh-artifacts/
+```
+
+Manifest example (not a real approved binary):
+
+```yaml
+openssh_binary_artifacts:
+  10.6p2-ubuntu24.04-amd64:
+    sha256: REPLACE_WITH_REVIEWED_SHA256
+    # Optional for download; omit for manually copied local archives.
+    url: https://example.org/releases/openssh-10.6p2-ubuntu24.04-amd64.tar.gz
+```
+
+A local archive is not trusted just because it exists or has a plausible
+filename. Its digest must match the manifest. The approved archive is hashed
+again in a private staging directory before extraction. A binary archive is
+not upstream-signed: the pinned digest authenticates the exact reviewed bytes
+relative to your trusted Git configuration. The `BUILD-INFO` inside is a build
+record, not independent proof of source provenance. Trust the builder and
+publication process. Never export a live `/opt` tree: it may have acquired
+keys or sensitive local configuration. Explicit export rebuilds from source
+and leaves any verified installed prefix unchanged. No CI, automatic uploads,
+package server or release service is required.
+
+The binary path installs no compiler or dependencies. Runtime libraries must
+resolve on the recipient; if they do not, the role stops before publication.
+Deliberately install the necessary native runtime libraries or use a source
+build. Exact distro/ABI matching is necessary, not sufficient for all ABI or
+CPU compatibility. Validate on representative hosts.
+
+#### Raspberry Pi and OS upgrades
+
+Use `dpkg --print-architecture`. A native arm64 Raspberry Pi running Jammy
+uses `/opt/openssh/10.6p2-ubuntu22.04-arm64`. After upgrading to Noble the
+same command selects `/opt/openssh/10.6p2-ubuntu24.04-arm64`. Helpers and
+configuration paths are compiled into each versioned prefix; never relocate
+its contents. Older version-only and platform-specific trees are left alone.
+An old installation may not run after an OS upgrade, so the stock SSH remains
+an independent recovery path. The role does not upgrade Ubuntu. ARM64 and
+ARMHF recipes still need real-machine validation.
+
+#### Updating the pinned release
+
+Read the official portable release notes at https://www.openssh.org/releasenotes.html.
+The release version, source SHA-256 and signing fingerprint live together in
+`roles/openssh_upstream/defaults/main.yml`. To prepare a new pin, use the same
+source verifier the build uses:
+
+```sh
+cd ~/local/ansible
+# Replace the example with the new portable release you have reviewed.
+bash openssh_release_pin.sh 10.6p2
+```
+
+This downloads official source and its detached signature into a private
+workspace, verifies against the currently pinned signing identity, computes
+SHA-256, and prints a ready-to-copy YAML block plus the base64 representation
+used in upstream announcements. Compare the published digest and review
+release notes before replacing the `openssh_release` block and committing.
+The script neither edits the checkout nor installs anything. If upstream
+rotates its key, independently authenticate the new fingerprint before
+passing it as the optional second argument; never trust a new key solely
+because it appeared in the download.
+
+```sh
+# After updating the release block and reviewing the change:
+git diff -- roles/openssh_upstream/defaults/main.yml
+bash run_provision.sh --check --diff
+bash run_provision.sh -K
+```
+
+Older binary pins never match a new version. The first source build for each
+platform generates a new reusable archive; review and approve it as above.
+A new release gets a new prefix, so the previous installation remains
+available. Check the required hybrid algorithms on each release update.
+Neither the binary nor source installations receive automatic apt security
+updates: review upstream security releases and repeat this manual process.
+No automated update or service cutover is performed.
 
 ### Verify and use the new client
 
 ```sh
-P=/opt/openssh/10.6p2
+P="/opt/openssh/10.6p2-ubuntu$(. /etc/os-release; printf '%s' "$VERSION_ID")-$(dpkg --print-architecture)"
 "$P/bin/ssh" -V
 "$P/bin/ssh" -Q kex | grep -E 'mlkem|sntrup'
 "$P/bin/ssh" -Q key | grep mldsa
@@ -112,7 +354,7 @@ policy. For a server you already trust, inspect an actual fresh connection
 using the new client (replace the example host with a configured SSH alias):
 
 ```sh
-/opt/openssh/10.6p2/bin/ssh -vv \
+"$P/bin/ssh" -vv \
     -o ControlMaster=no -o ControlPath=none \
     -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5 \
     server.example true
@@ -133,15 +375,18 @@ implement that cutover or change user identities.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `openssh_install` | `false` | Explicitly permit building/installing |
-| `openssh_build_jobs` | `4` | Parallel make jobs |
+| `openssh_install_method` | `auto` | Reuse, approved cached archive, approved download, or signed source. |
+| `openssh_binary_artifacts` | `{}` | Exact artifact IDs mapped to reviewed SHA-256 digests and optional HTTPS URLs |
+| `openssh_binary_cache_dir` | `~/.cache/local/openssh-artifacts` on target | Location of digest-addressed archives |
+| `openssh_export_binary` | `false` | Force fresh source artifact generation even if a verified prefix exists; ordinary source builds always save an archive |
+| `openssh_build_jobs` | Auto, at most 4 | Limit jobs to CPU count and roughly one per 768 MiB of RAM; at least 1 |
 | `openssh_run_full_tests` | `false` | Also run upstream `make tests` before installing; an existing prefix without recorded full test results is rejected when true |
 | `openssh_keep_build` | `false` | Keep source, staging and logs after success |
 | `openssh_release` | Pinned dictionary | Update version, checksum, signer as a reviewed unit |
 
 The build recipe supports the pinned hybrid algorithm names. Recheck them on
 future version changes rather than relying on version comparison alone. For
-a future release update, independently confirm the new checksum/signing key,
-update `defaults/main.yml`, then install the new version into its own prefix.
+a future release update, follow the manual release-pin recipe above.
 The official upstream release notes are the source of truth. A pinned source
 build does **not** receive apt security updates; periodically review upstream
 security releases and repeat this process, or return to the supported native

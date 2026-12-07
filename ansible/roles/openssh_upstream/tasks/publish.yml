@@ -1,0 +1,50 @@
+---
+# Publication is separate from source compilation and binary extraction. Stage on the destination filesystem
+# so the final no-clobber rename is atomic. The sudo-capable operator controls
+# the build inputs; this is not a sandbox for an untrusted builder.
+- name: Ensure root-owned installation parent exists
+  become: true
+  ansible.builtin.file:
+    path: /opt/openssh
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Prepare temporary root-owned publication directory on the destination filesystem
+  become: true
+  ansible.builtin.tempfile:
+    state: directory
+    path: /opt/openssh
+    prefix: .stage-
+  register: openssh_publish_dir
+
+- name: Publish the staged installation without replacing an existing prefix
+  become: true
+  block:
+    - name: Copy staged tree without preserving builder ownership
+      ansible.builtin.command:
+        argv: [cp, -a, --no-preserve=ownership, '{{ openssh_staged_tree }}/.', '{{ openssh_publish_dir.path }}/']
+    - name: Ensure root owns installed contents
+      ansible.builtin.command:
+        argv: [chown, -R, 'root:root', '{{ openssh_publish_dir.path }}']
+    - name: Set installation directory mode
+      ansible.builtin.file:
+        path: '{{ openssh_publish_dir.path }}'
+        mode: '0755'
+    - name: Publish using an atomic same-filesystem rename, never clobber
+      ansible.builtin.command:
+        argv: [mv, -T, --no-clobber, '{{ openssh_publish_dir.path }}', '{{ openssh_prefix }}']
+    - name: Check that the staged directory was actually moved
+      ansible.builtin.stat:
+        path: '{{ openssh_publish_dir.path }}'
+      register: openssh_unmoved
+    - name: Fail if another installation appeared concurrently
+      ansible.builtin.assert:
+        that: not openssh_unmoved.stat.exists
+  always:
+    - name: Clean up only the publication staging directory
+      ansible.builtin.file:
+        path: '{{ openssh_publish_dir.path }}'
+        state: absent
+

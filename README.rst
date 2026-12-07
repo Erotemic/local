@@ -32,6 +32,29 @@ Initialize
     # export WITH_SSH_KEYS=False
     # source ~/local/init.sh
 
+Provision with Ansible
+======================
+
+After running ``init.sh`` and setting up uv, optionally provision additional
+system software on the local machine:
+
+.. code:: bash
+
+    # Preview without sudo
+    bash ~/local/ansible/run_provision.sh --check --diff
+
+    # Apply (omit -K if sudo is passwordless)
+    bash ~/local/ansible/run_provision.sh -K
+
+Edit ``ansible/provision.yml`` to choose which roles run. The first role
+installs a pinned upstream OpenSSH version alongside Ubuntu's OpenSSH; it
+supports Ubuntu 22.04 and 24.04 and leaves the existing SSH service and
+credentials alone. Run as your ordinary user. See
+`ansible/README.md <ansible/README.md>`_ for individual roles, inspection,
+remote provisioning, and the update procedure. This is separate from
+``init.sh`` and does not run automatically.
+
+
 About Me
 ========
 

@@ -1,0 +1,12 @@
+---
+# Both paths stage as the ordinary user. Never publish symlinks, special
+# files, group/other-writable files, setuid or setgid bits, or foreign owners.
+- name: Check staged tree for unsafe file types, modes or owners
+  ansible.builtin.command:
+    argv: [find, '{{ openssh_check_tree }}', '(', '!', -type, f, -a, '!', -type, d, -o, -perm, /6022, -o, '!', -uid, '{{ openssh_check_owner | string }}', ')', -print]
+  register: openssh_unsafe_stage
+  changed_when: false
+  failed_when: openssh_unsafe_stage.rc != 0 or openssh_unsafe_stage.stdout | length > 0
+
+- name: Validate staged provenance, executable modes and capabilities
+  ansible.builtin.include_tasks: check_tree.yml

@@ -1,4 +1,7 @@
 ---
+# Read-only discovery. command tasks normally skip in check mode; explicitly
+# run these probes in both modes and mark them unchanged. Probe failures are
+# reported as unknown rather than mistaken for missing cryptographic support.
 - name: Read installed distribution package versions
   ansible.builtin.command:
     argv: [dpkg-query, -W, openssh-client, openssh-server]
@@ -8,25 +11,58 @@
   check_mode: false
   when: ansible_facts.os_family == 'Debian'
 
-- name: Read available distribution package versions
+- name: Read available distribution package versions from cached apt metadata
   ansible.builtin.command:
     argv: [apt-cache, policy, openssh-client, openssh-server]
+  environment:
+    LC_ALL: C
   register: openssh_apt_policy
   changed_when: false
   failed_when: false
   check_mode: false
   when: ansible_facts.os_family == 'Debian'
 
-- name: Report system and package information
+- name: Report operating system and concise package availability
+  ansible.builtin.debug:
+    msg: |-
+      System: {{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }} ({{ ansible_facts.architecture }})
+      {% if ansible_facts.os_family == 'Debian' %}
+      Packages installed / available from current apt metadata:
+      {% for line in openssh_apt_policy.stdout_lines | default([]) %}
+      {% if line is match('^(openssh-|  Installed:|  Candidate:)') %}
+      {{ line }}
+      {% endif %}
+      {% else %}
+      No apt package information returned.
+      {% endfor %}
+      {% if openssh_apt_policy.rc | default(1) != 0 or openssh_dpkg.rc | default(1) != 0 %}
+      Package query incomplete; use -v for raw diagnostics.
+      {% endif %}
+      {% else %}
+      Distribution package inspection is not implemented for this OS.
+      {% endif %}
+      Package/userland platform: {{ openssh_platform }}
+      Requested parallel installation: {{ openssh_prefix }}
+
+# Keep raw outputs available for troubleshooting without overwhelming the
+# normal report. -v is a native Ansible option, not a custom CLI.
+- name: Show full package diagnostics with -v
   ansible.builtin.debug:
     msg:
-      distribution: '{{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}'
-      architecture: '{{ ansible_facts.architecture }}'
-      installed_packages: '{{ openssh_dpkg.stdout_lines | default([]) }}'
-      package_candidates: '{{ openssh_apt_policy.stdout_lines | default([]) }}'
-      requested_prefix: '{{ openssh_prefix }}'
+      dpkg: '{{ openssh_dpkg }}'
+      apt_policy: '{{ openssh_apt_policy }}'
+    verbosity: 1
+  when: ansible_facts.os_family == 'Debian'
 
-- name: Inspect client selected by current execution PATH
+- name: Locate the ssh executable selected by the current PATH
+  ansible.builtin.command:
+    argv: [/bin/sh, -c, command -v ssh]
+  register: openssh_path_location
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Inspect the PATH-selected client version
   ansible.builtin.command:
     argv: [ssh, -V]
   register: openssh_path_version
@@ -34,64 +70,42 @@
   failed_when: false
   check_mode: false
 
-- name: Report PATH-selected client
+- name: Report what an ordinary ssh command currently uses
   ansible.builtin.debug:
-    msg: '{{ openssh_path_version.stderr | default("") | trim }}'
+    msg: |-
+      Executable: {{ openssh_path_location.stdout | default('') | trim or 'not found' }}
+      Version: {{ ((openssh_path_version.stdout_lines | default([])) + (openssh_path_version.stderr_lines | default([]))) | select('search', 'OpenSSH_') | join('; ') or 'unknown' }}
+      Provisioning does not change PATH or the default SSH client.
 
-- name: Find stock and parallel executables
-  ansible.builtin.stat:
-    path: '{{ item }}'
-    follow: true
-    get_checksum: false
-    get_mime: false
+# Probe the same properties of stock and versioned installations. A named
+# loop variable avoids nested item.item expressions and keeps the probe
+# implementation in one small file.
+- name: Inspect each SSH installation
+  ansible.builtin.include_tasks: inspect_installation.yml
   loop:
-    - /usr/bin/ssh
-    - /usr/sbin/sshd
-    - '{{ openssh_prefix }}/bin/ssh'
-    - '{{ openssh_prefix }}/sbin/sshd'
-  register: openssh_executables
-
-- name: Query versions (older sshd may return nonzero and print usage)
-  ansible.builtin.command:
-    argv: ['{{ item.item }}', -V]
-  loop: '{{ openssh_executables.results }}'
+    - label: Distribution OpenSSH
+      client: /usr/bin/ssh
+      server: /usr/sbin/sshd
+    - label: Requested upstream OpenSSH
+      client: '{{ openssh_prefix }}/bin/ssh'
+      server: '{{ openssh_prefix }}/sbin/sshd'
   loop_control:
-    label: '{{ item.item }}'
-  when: item.stat.exists and item.stat.executable | default(false)
-  register: openssh_versions
-  changed_when: false
-  failed_when: false
-  check_mode: false
+    loop_var: openssh_probe
+    label: '{{ openssh_probe.label }}'
 
-- name: Report executable versions
+# Older versions of this role used a version-only prefix. Do not silently
+# reuse it as a different ABI build or remove it; it may be in active use.
+- name: Check for legacy version-only installation
+  ansible.builtin.stat:
+    path: '/opt/openssh/{{ openssh_release.version }}'
+    follow: false
+    get_checksum: false
+  register: openssh_legacy_prefix
+
+- name: Explain legacy installation coexistence
   ansible.builtin.debug:
-    msg:
-      executable: '{{ item.item.item }}'
-      version_lines: '{{ ((item.stdout_lines | default([])) + (item.stderr_lines | default([]))) | select("search", "OpenSSH_") | list }}'
-      exit_code: '{{ item.rc }}'
-  loop: '{{ openssh_versions.results }}'
-  loop_control:
-    label: '{{ item.item.item }}'
-  when: not item.skipped | default(false)
-
-- name: Query compiled client algorithms
-  ansible.builtin.command:
-    argv: ['{{ item.0.item }}', -Q, '{{ item.1 }}']
-  loop: '{{ (openssh_executables.results | selectattr("item", "search", "/bin/ssh$") | selectattr("stat.exists") | list) | product(["kex", "key", "sig"]) | list }}'
-  loop_control:
-    label: '{{ item.0.item }} {{ item.1 }}'
-  register: openssh_algorithms
-  changed_when: false
-  failed_when: false
-  check_mode: false
-
-- name: Report compiled hybrid and PQ algorithms (not live negotiation)
-  ansible.builtin.debug:
-    msg:
-      executable: '{{ item.item.0.item }}'
-      query: '{{ item.item.1 }}'
-      algorithms: '{{ (item.stdout_lines | default([])) | select("search", "mlkem|sntrup|mldsa|slhdsa") | list }}'
-      query_exit_code: '{{ item.rc }}'
-  loop: '{{ openssh_algorithms.results }}'
-  loop_control:
-    label: '{{ item.item.0.item }} {{ item.item.1 }}'
+    msg: |-
+      Existing legacy prefix: /opt/openssh/{{ openssh_release.version }}.
+      This role now uses {{ openssh_prefix }} so OS upgrades and architectures cannot collide.
+      The old tree remains untouched; do not remove it until all consumers have migrated.
+  when: openssh_legacy_prefix.stat.exists

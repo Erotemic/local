@@ -1,0 +1,50 @@
+---
+# apt-get -s is a real package solver dry run. It neither installs packages
+# nor updates the package cache. In check mode use the caller's privileges;
+# in apply mode preserve the privileged preflight against refreshed metadata.
+- name: Simulate apt dependency transaction without modifying packages
+  become: '{{ not ansible_check_mode }}'
+  ansible.builtin.command:
+    argv: '{{ ["apt-get", "-s", "--no-install-recommends", "--no-remove", "install"] + openssh_build_dependencies }}'
+  environment:
+    LC_ALL: C
+  register: openssh_apt_sim
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Require a solvable dependency transaction that preserves stock SSH
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - openssh_apt_sim.rc == 0
+      - openssh_apt_sim.stdout is not search('(?m)^(Inst|Conf|Remv|Purg) openssh(?:[-:]|[ ])')
+      - openssh_apt_sim.stdout is not search('(?m)^(Remv|Purg) ')
+    fail_msg: |-
+      Dependency preflight failed or would modify stock OpenSSH or remove packages.
+      {% if ansible_check_mode %}
+      Check mode uses cached apt metadata; refresh it separately if needed.
+      {% endif %}
+      {{ openssh_apt_sim.stdout }}
+      {{ openssh_apt_sim.stderr }}
+
+- name: Report the packages apt proposes to install or upgrade
+  ansible.builtin.debug:
+    msg: |-
+      {% if ansible_check_mode %}
+      DRY RUN: current cached apt metadata (unprivileged).
+      {% else %}
+      APPLY: dependency preflight after apt refresh/check.
+      {% endif %}
+      {% set changes = openssh_apt_sim.stdout_lines | select('match', '^Inst ') | list %}
+      Packages to install or upgrade: {{ changes | length }}
+      {% for change in changes %}
+        {{ change }}
+      {% endfor %}
+      Stock OpenSSH changes and package removals: none proposed.
+      {% if ansible_check_mode %}No packages have been changed; results may differ after refresh.{% endif %}
+
+- name: Show full apt transaction with -v
+  ansible.builtin.debug:
+    msg: '{{ openssh_apt_sim.stdout_lines + openssh_apt_sim.stderr_lines }}'
+    verbosity: 1

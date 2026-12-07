@@ -1,15 +1,47 @@
 ---
+# Public role options. Override these from a playbook or -e. The independent
+# openssh.yml playbook is read-only unless installation is explicitly enabled.
 openssh_install: false
-openssh_build_jobs: 4
+# Resource use and test policy for new builds. Full tests are optional because
+# upstream integration tests may depend on extra tools/environment setup.
+# auto: reuse a matching installed tree, otherwise a reviewed binary artifact,
+# otherwise build from the signed source. binary never falls back to a build;
+# source skips binary lookup. All modes reuse a verified existing prefix
+# unless explicitly asked to generate a fresh binary artifact.
+openssh_install_method: auto
+# A manifest entry approves an exact archive, not just a version or filename.
+# sha256 is required; url is optional (for manually copied local archives).
+# Add reviewed entries here, or supply them via private inventory variables.
+# Example:
+# openssh_binary_artifacts:
+#   10.6p2-ubuntu24.04-amd64:
+#     sha256: <64 lowercase hexadecimal characters>
+#     url: https://example.org/releases/openssh-10.6p2-ubuntu24.04-amd64.tar.gz
+openssh_binary_artifacts: {}
+# Every successful source build leaves a clean, digest-addressed archive here.
+# The directory is on the managed host, outside the public checkout. The
+# manifest must approve its digest before it can be consumed on another host.
+openssh_binary_cache_dir: '{{ ansible_facts.user_dir }}/.cache/local/openssh-artifacts'
+# Explicitly build/export a fresh archive even if this release is installed.
+# Never export a live installation (it could contain keys/configuration).
+openssh_export_binary: false
+# Limit memory pressure on small machines. Override to suit the hardware.
+openssh_build_jobs: '{{ [4, ansible_facts.processor_vcpus | default(1) | int, [1, (ansible_facts.memtotal_mb | default(1024) | int) // 768] | max] | min }}'
 openssh_run_full_tests: false
 openssh_keep_build: false
-# Update the version and checksum together after checking the upstream release
-# announcement, and independently verify any change to the release signing key.
+# Update version and checksum together. See ansible/openssh_release_pin.sh
+# and ansible/README.md.
+# A new signing key requires independent verification, never automatic trust.
 openssh_release:
   version: '10.6p2'
   sha256: '9ae44872090cf2f06b3cf9ff147e7f16f309671340763ed2f99248398ae29d5b'
   signer: '7168B983815A5EEF59A4ADFD2A3F414E736060BA'
-openssh_prefix: '/opt/openssh/{{ openssh_release.version }}'
+# Include the userland ABI in the installation path: Jammy and Noble
+# installations can coexist through an OS upgrade without overwriting either.
+# openssh_platform is discovered in main.yml using dpkg (not kernel uname).
+openssh_artifact_id: '{{ openssh_release.version }}-{{ openssh_platform }}'
+openssh_prefix: '/opt/openssh/{{ openssh_artifact_id }}'
+# Ubuntu build dependencies only; use the system OpenSSL/PAM/etc.
 openssh_build_dependencies:
   - build-essential
   - pkg-config

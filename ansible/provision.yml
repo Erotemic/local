@@ -1,0 +1,18 @@
+---
+# Desired post-init state of this machine. This is the file to edit when
+# choosing additional setup roles. Keep identity/credentials in the private repo.
+# Do not use global become: only individual tasks requiring root should use it.
+- name: Provision the local machine
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  vars:
+    # Use Ubuntu's Python, which has the system apt bindings. uv supplies
+    # Ansible on the controller; it need not supply the target interpreter.
+    ansible_python_interpreter: /usr/bin/python3
+  roles:
+    # Install a pinned OpenSSH alongside (not in place of) Ubuntu's version.
+    # The role also supports inspection alone, and honors Ansible check mode.
+    - role: openssh_upstream
+      vars:
+        openssh_install: true

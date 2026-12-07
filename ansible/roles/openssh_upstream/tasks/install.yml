@@ -1,6 +1,10 @@
 ---
+# Plan first, then apply. This file is also entered in check mode so a dry
+# run catches unsupported systems, unsafe directories and package conflicts.
+# Source and binary staging converge on the same validation/publication path.
 - name: Require a supported build platform and an ordinary login account
   ansible.builtin.assert:
+    quiet: true
     that:
       - ansible_facts.distribution == 'Ubuntu'
       - ansible_facts.distribution_version in ['22.04', '24.04']
@@ -8,10 +12,16 @@
       - openssh_release.version is match('^[0-9]+[.][0-9]+p[0-9]+$')
       - openssh_release.sha256 is match('^[a-f0-9]{64}$')
       - openssh_release.signer is match('^[A-F0-9]{40}$')
-      - openssh_prefix == '/opt/openssh/' ~ openssh_release.version
+      - openssh_platform is match('^ubuntu(22[.]04|24[.]04)-(amd64|arm64|armhf)$')
+      - openssh_prefix == '/opt/openssh/' ~ openssh_artifact_id
+      - openssh_install_method in ['auto', 'binary', 'source']
+      - openssh_binary_artifacts is mapping
+      - not (openssh_export_binary | bool) or openssh_install_method != 'binary'
       - openssh_build_jobs | int > 0
-    fail_msg: 'This source-build recipe currently supports Ubuntu Jammy and Noble using an ordinary user with Ansible become access. No system SSH replacement is supported.'
+    fail_msg: 'This recipe supports Ubuntu Jammy/Noble amd64, arm64 and armhf with an ordinary user and Ansible become access. ARM builds need real-machine validation. No system SSH replacement is supported.'
 
+# Never follow a symlink or overwrite an unknown installation. A managed
+# prefix must be a root-owned directory with the expected permissions.
 - name: Check installation parent
   ansible.builtin.stat:
     path: /opt/openssh
@@ -20,11 +30,13 @@
 
 - name: Refuse an unmanaged or unsafe installation parent
   ansible.builtin.assert:
+    quiet: true
     that:
       - openssh_parent.stat.isdir | default(false)
       - not openssh_parent.stat.islnk | default(false)
       - openssh_parent.stat.uid == 0
       - openssh_parent.stat.mode == '0755'
+    fail_msg: '/opt/openssh exists but is not a root-owned, mode-0755 directory. Inspect it manually.'
   when: openssh_parent.stat.exists
 
 - name: Check requested prefix
@@ -35,16 +47,156 @@
 
 - name: Refuse an unsafe existing prefix
   ansible.builtin.assert:
+    quiet: true
     that:
       - openssh_existing.stat.isdir | default(false)
       - not openssh_existing.stat.islnk | default(false)
       - openssh_existing.stat.uid == 0
       - openssh_existing.stat.mode == '0755'
+    fail_msg: 'The requested prefix exists but is not a safe root-owned directory. Nothing will overwrite it.'
   when: openssh_existing.stat.exists
 
-- name: Build only when the requested prefix is absent
-  ansible.builtin.include_tasks: build.yml
-  when: not openssh_existing.stat.exists
+# The only trusted binary sources are explicit manifest entries. A local
+# cache file is preferred to a network download, but is never trusted by name.
+# Source mode does not require a working binary manifest entry.
+- name: Find the approved binary pin for this exact release and platform
+  ansible.builtin.set_fact:
+    openssh_binary_artifact: '{{ openssh_binary_artifacts.get(openssh_artifact_id, {}) }}'
+    openssh_need_binary_lookup: '{{ not openssh_existing.stat.exists and openssh_install_method != "source" and not (openssh_export_binary | bool) }}'
 
-- name: Validate the installed build record and executables
-  ansible.builtin.import_tasks: verify.yml
+- name: Validate the binary pin before looking for its archive
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - openssh_binary_artifact is mapping
+      - openssh_binary_artifact.sha256 | default('') is match('^[a-f0-9]{64}$')
+      - openssh_binary_artifact.url | default('') == '' or openssh_binary_artifact.url is match('^https://[^\s]+$')
+    fail_msg: 'Malformed binary pin for {{ openssh_artifact_id }}. Require a SHA-256 and optionally an HTTPS URL. Fix the pin, or explicitly select source.'
+  when: openssh_need_binary_lookup | bool and openssh_artifact_id in openssh_binary_artifacts
+
+- name: Compute the approved local archive path (if a pin exists)
+  ansible.builtin.set_fact:
+    openssh_cached_archive: '{{ openssh_binary_cache_dir }}/openssh-{{ openssh_artifact_id }}-{{ openssh_binary_artifact.sha256 }}.tar.gz'
+  when: openssh_need_binary_lookup | bool and openssh_artifact_id in openssh_binary_artifacts
+
+- name: Look for the approved archive in the managed host cache
+  ansible.builtin.stat:
+    path: '{{ openssh_cached_archive }}'
+    follow: false
+    checksum_algorithm: sha256
+  register: openssh_cached_stat
+  when: openssh_need_binary_lookup | bool and openssh_artifact_id in openssh_binary_artifacts
+
+- name: Reject a corrupt or nonregular cached archive
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - openssh_cached_stat.stat.isreg | default(false)
+      - not openssh_cached_stat.stat.islnk | default(false)
+      - openssh_cached_stat.stat.checksum | default('') == openssh_binary_artifact.sha256
+    fail_msg: 'Cached archive is not the approved binary: {{ openssh_cached_archive }}. Inspect/remove it explicitly; no silent source fallback.'
+  when: openssh_need_binary_lookup | bool and openssh_cached_stat.stat.exists | default(false)
+
+- name: Choose the binary origin, if one is available
+  ansible.builtin.set_fact:
+    openssh_binary_origin: >-
+      {{ 'cache' if openssh_cached_stat.stat.exists | default(false) else
+         ('download' if (openssh_binary_artifact.url | default('') | length > 0) else 'none') }}
+
+- name: Choose the installation path
+  ansible.builtin.set_fact:
+    openssh_selected_method: >-
+      {{ 'source' if openssh_export_binary | bool else
+         ('reuse' if openssh_existing.stat.exists else
+          ('source' if openssh_install_method == 'source' else
+           ('binary' if openssh_binary_origin != 'none' or openssh_install_method == 'binary' else 'source'))) }}
+
+- name: Require an available approved binary in binary-only mode
+  ansible.builtin.assert:
+    quiet: true
+    that: openssh_binary_origin != 'none'
+    fail_msg: 'No approved available binary for {{ openssh_artifact_id }}. Add a reviewed URL/digest or copy the pinned archive into {{ openssh_binary_cache_dir }}. Use auto/source if compilation is acceptable.'
+  when: openssh_selected_method == 'binary'
+
+- name: Explain the installation decision
+  ansible.builtin.debug:
+    msg: |-
+      Platform: {{ openssh_platform }} (dpkg userland architecture).
+      {% if openssh_selected_method == 'reuse' %}
+      REUSE: {{ openssh_prefix }} already exists.
+      Verify provenance, permissions, runtime linkage and hybrid capabilities. Do not overwrite it.
+      {% elif openssh_selected_method == 'binary' %}
+      BINARY: exact release/platform artifact is explicitly approved.
+      {% if openssh_binary_origin == 'cache' %}
+      Using local archive: {{ openssh_cached_archive }}
+      {% else %}
+      Download URL: {{ openssh_binary_artifact.url }}
+      {% endif %}
+      SHA-256: {{ openssh_binary_artifact.sha256 }}
+      {% if ansible_check_mode %}Would{% else %}Will{% endif %} verify, extract unprivileged, check runtime libraries and capabilities, then publish.
+      No compiler or build dependencies are installed. A failed download or verification stops the operation; explicitly choose source to bypass a bad binary.
+      {% else %}
+      BUILD: {{ 'fresh binary export requested' if openssh_export_binary | bool else ('source explicitly requested' if openssh_install_method == 'source' else 'no approved available binary; use signed upstream source') }}.
+      Parallel build jobs: {{ openssh_build_jobs }}.
+      {% if ansible_check_mode %}Would{% else %}Will{% endif %} check/install build dependencies, verify source, compile, test, stage and export a reusable archive.
+      {% if openssh_existing.stat.exists %}Existing installation is preserved (export only).{% else %}Publish to {{ openssh_prefix }}.{% endif %}
+      {% endif %}
+      No SSH service activation, no key generation and no default-client switch.
+
+# Explicit export may build on a machine that is already provisioned. Verify
+# its installed prefix first, and never overwrite it or export its contents.
+- name: Verify the existing installation before a fresh export build
+  ansible.builtin.include_tasks: check_tree.yml
+  vars:
+    openssh_check_tree: '{{ openssh_prefix }}'
+    openssh_check_owner: 0
+  when: openssh_existing.stat.exists and openssh_selected_method == 'source'
+
+# The apt solver is relevant only to source builds. Binary downloads must
+# have compatible installed runtime libraries; never silently change apt.
+- name: Refresh apt metadata before source dependency planning (apply only)
+  become: true
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+  when: openssh_selected_method == 'source' and not ansible_check_mode
+
+- name: Plan source build dependencies using current apt metadata
+  ansible.builtin.include_tasks: dependencies.yml
+  when: openssh_selected_method == 'source'
+
+- name: Build and stage the signed upstream source
+  ansible.builtin.include_tasks: build.yml
+  when: openssh_selected_method == 'source' and not ansible_check_mode
+
+- name: Download and stage the approved binary archive
+  ansible.builtin.include_tasks: binary.yml
+  when: openssh_selected_method == 'binary' and not ansible_check_mode
+
+- name: Validate staging before publishing either installation method
+  ansible.builtin.include_tasks: validate_tree.yml
+  vars:
+    openssh_check_tree: '{{ openssh_staged_tree }}'
+    openssh_check_owner: '{{ ansible_facts.user_uid }}'
+  when: openssh_selected_method != 'reuse' and not ansible_check_mode
+
+- name: Save a reusable artifact from the clean validated source tree
+  ansible.builtin.include_tasks: export.yml
+  when: openssh_selected_method == 'source' and not ansible_check_mode
+
+- name: Publish validated staging tree into the root-owned prefix
+  ansible.builtin.include_tasks: publish.yml
+  when: not openssh_existing.stat.exists and openssh_selected_method != 'reuse' and not ansible_check_mode
+
+- name: Verify the existing or newly installed build
+  ansible.builtin.include_tasks: verify.yml
+  when: openssh_selected_method == 'reuse' or not ansible_check_mode
+
+- name: Explain remaining limits of a dry-run plan
+  ansible.builtin.debug:
+    msg: |-
+      DRY RUN COMPLETE: would {{ openssh_selected_method }} {{ openssh_artifact_id }}.
+      {% if openssh_selected_method == 'source' %}Package simulation used cached apt metadata without sudo. Source authenticity and build success have not yet been verified.{% else %}Binary bytes, checksum, build metadata and runtime linkage have not yet been verified.{% endif %}
+      No installation or network authentication was performed.
+      Apply with: bash run_provision.sh -K (omit -K for passwordless sudo).
+  when: ansible_check_mode and openssh_selected_method != 'reuse'

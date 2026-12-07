@@ -1,8 +1,0 @@
-__pycache__/
-*.pyc
-.venv/
-generated/
-state/
-*.egg-info/
-project.yaml
-.env

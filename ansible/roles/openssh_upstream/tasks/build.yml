@@ -1,24 +1,9 @@
 ---
-- name: Refresh apt metadata
-  become: true
-  ansible.builtin.apt:
-    update_cache: true
-    cache_valid_time: 3600
-
-- name: Simulate installation of build dependencies
-  become: true
-  ansible.builtin.command:
-    argv: '{{ ["apt-get", "-s", "--no-install-recommends", "--no-remove", "install"] + openssh_build_dependencies }}'
-  register: openssh_apt_sim
-  changed_when: false
-
-- name: Refuse dependency transactions that touch stock OpenSSH or remove packages
-  ansible.builtin.assert:
-    that:
-      - openssh_apt_sim.stdout is not search('(?m)^(Inst|Conf|Remv|Purg) openssh(?:[-:]|[ ])')
-      - openssh_apt_sim.stdout is not search('(?m)^(Remv|Purg) ')
-    fail_msg: '{{ openssh_apt_sim.stdout }}'
-
+# Apply-only source path, reached after platform and package-solver checks.
+# Root is used only for apt here; compilation and staging are unprivileged.
+# Install the dependency set already checked by dependencies.yml. These
+# options reduce automatic service restarts; they cannot sandbox arbitrary
+# package-maintainer scripts or prevent concurrent package-manager activity.
 - name: Install build dependencies without deliberate service restarts
   become: true
   ansible.builtin.apt:
@@ -37,15 +22,25 @@
     prefix: openssh-build-
   register: openssh_build_dir
 
-- name: Report build location (retained on failure)
+- name: Explain the build steps and where to follow progress
   ansible.builtin.debug:
-    msg: '{{ openssh_build_dir.path }}'
+    msg: |-
+      Building OpenSSH {{ openssh_release.version }} as the ordinary login user.
+      Build directory: {{ openssh_build_dir.path }} (on the managed machine)
+      The next command verifies the signature, configures, compiles, tests and stages.
+      Ansible waits for the command to finish; to watch progress in another terminal:
+        ls -l {{ openssh_build_dir.path }}
+        tail -F {{ openssh_build_dir.path }}/progress.log
+        tail -F {{ openssh_build_dir.path }}/build.log
+      Logs appear as each phase begins and are retained on failure.
+      Full regression suite: {{ 'enabled' if openssh_run_full_tests | bool else 'not requested (unit tests always run)' }}
 
 - name: Copy the small unprivileged build recipe
   ansible.builtin.copy:
-    src: build-openssh.sh
-    dest: '{{ openssh_build_dir.path }}/build-openssh.sh'
+    src: '{{ item }}'
+    dest: '{{ openssh_build_dir.path }}/{{ item }}'
     mode: '0700'
+  loop: [build-openssh.sh, fetch-openssh-source.sh]
 
 - name: Verify signed upstream source, compile, test and stage
   ansible.builtin.command:
@@ -53,6 +48,7 @@
       - /bin/bash
       - '{{ openssh_build_dir.path }}/build-openssh.sh'
       - '{{ openssh_release.version }}'
+      - '{{ openssh_platform }}'
       - '{{ openssh_release.sha256 }}'
       - '{{ openssh_release.signer }}'
       - '{{ openssh_build_jobs | int | string }}'
@@ -60,52 +56,11 @@
     chdir: '{{ openssh_build_dir.path }}'
   register: openssh_build
 
-- name: Ensure root-owned installation parent exists
-  become: true
-  ansible.builtin.file:
-    path: /opt/openssh
-    state: directory
-    owner: root
-    group: root
-    mode: '0755'
-
-- name: Prepare temporary root-owned publication directory on the destination filesystem
-  become: true
-  ansible.builtin.tempfile:
-    state: directory
-    path: /opt/openssh
-    prefix: .stage-
-  register: openssh_publish_dir
-
-- name: Publish the staged installation without replacing an existing prefix
-  become: true
-  block:
-    - name: Copy staged tree without preserving builder ownership
-      ansible.builtin.command:
-        argv: [cp, -a, --no-preserve=ownership, '{{ openssh_build_dir.path }}/stage{{ openssh_prefix }}/.', '{{ openssh_publish_dir.path }}/']
-    - name: Ensure root owns installed contents
-      ansible.builtin.command:
-        argv: [chown, -R, 'root:root', '{{ openssh_publish_dir.path }}']
-    - name: Set installation directory mode
-      ansible.builtin.file:
-        path: '{{ openssh_publish_dir.path }}'
-        mode: '0755'
-    - name: Publish using an atomic same-filesystem rename, never clobber
-      ansible.builtin.command:
-        argv: [mv, -T, --no-clobber, '{{ openssh_publish_dir.path }}', '{{ openssh_prefix }}']
-    - name: Check that the staged directory was actually moved
-      ansible.builtin.stat:
-        path: '{{ openssh_publish_dir.path }}'
-      register: openssh_unmoved
-    - name: Fail if another installation appeared concurrently
-      ansible.builtin.assert:
-        that: not openssh_unmoved.stat.exists
-  always:
-    - name: Clean up only the publication staging directory
-      ansible.builtin.file:
-        path: '{{ openssh_publish_dir.path }}'
-        state: absent
-
-- name: Report successful build log location
+- name: Report completed unprivileged build stages
   ansible.builtin.debug:
-    msg: '{{ openssh_build_dir.path }} (removed after verification unless openssh_keep_build=true)'
+    msg: '{{ openssh_build.stdout_lines }}'
+
+- name: Record the staged tree for common validation and publication
+  ansible.builtin.set_fact:
+    openssh_staged_tree: '{{ openssh_build_dir.path }}/stage{{ openssh_prefix }}'
+

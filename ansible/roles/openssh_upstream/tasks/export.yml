@@ -1,0 +1,39 @@
+---
+# All source builds produce an archive. Archive only the fresh validated
+# staging directory, never /opt (which may have acquired keys/configuration).
+# Digest-addressed filenames avoid replacing an older reviewed build.
+- name: Archive the freshly built key-free tree
+  ansible.builtin.command:
+    argv: [tar, -czf, '{{ openssh_build_dir.path }}/artifact.tar.gz', -C, '{{ openssh_staged_tree }}', '.']
+
+- name: Compute the archive SHA-256
+  ansible.builtin.stat:
+    path: '{{ openssh_build_dir.path }}/artifact.tar.gz'
+    checksum_algorithm: sha256
+  register: openssh_exported_artifact
+
+- name: Create the ordinary user's artifact cache
+  ansible.builtin.file:
+    path: '{{ openssh_binary_cache_dir }}'
+    state: directory
+    mode: '0700'
+
+- name: Save the exact archive outside the checkout
+  ansible.builtin.copy:
+    src: '{{ openssh_build_dir.path }}/artifact.tar.gz'
+    dest: '{{ openssh_binary_cache_dir }}/openssh-{{ openssh_artifact_id }}-{{ openssh_exported_artifact.stat.checksum }}.tar.gz'
+    remote_src: true
+    mode: '0600'
+
+- name: Explain how to approve and distribute this binary manually
+  ansible.builtin.debug:
+    msg: |-
+      BINARY ARTIFACT (on the managed host):
+        {{ openssh_binary_cache_dir }}/openssh-{{ openssh_artifact_id }}-{{ openssh_exported_artifact.stat.checksum }}.tar.gz
+      After the play succeeds, review the tests before distributing this file.
+      Add this entry under openssh_binary_artifacts in defaults/main.yml:
+        {{ openssh_artifact_id }}:
+          sha256: '{{ openssh_exported_artifact.stat.checksum }}'
+      Optionally add url: https://... for manual HTTPS publication.
+      With just sha256, copy the archive to the same cache directory on another compatible host.
+      Nothing has been uploaded or automatically approved.

@@ -1,0 +1,83 @@
+---
+# Only explicitly approved, checksum-pinned archives from a trusted build
+# are accepted. Copy/download/extract as the login user; no build tools or apt.
+- name: Create private binary download workspace
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: openssh-binary-
+  register: openssh_build_dir
+
+- name: Report binary workspace (retained on failure)
+  ansible.builtin.debug:
+    msg: 'Staging approved {{ openssh_binary_origin }} archive in {{ openssh_build_dir.path }}. No compiler will be installed.'
+
+- name: Copy the approved cached archive into a private workspace
+  ansible.builtin.copy:
+    src: '{{ openssh_cached_archive }}'
+    dest: '{{ openssh_build_dir.path }}/binary.tar.gz'
+    remote_src: true
+    mode: '0600'
+  when: openssh_binary_origin == 'cache'
+
+- name: Download the reviewed archive and verify its exact SHA-256
+  ansible.builtin.get_url:
+    url: '{{ openssh_binary_artifact.url }}'
+    checksum: 'sha256:{{ openssh_binary_artifact.sha256 }}'
+    dest: '{{ openssh_build_dir.path }}/binary.tar.gz'
+    mode: '0600'
+    validate_certs: true
+    timeout: 60
+  when: openssh_binary_origin == 'download'
+
+# Rehash the private copy as well, so a changed cache file cannot bypass
+# approval between the planning stat and extraction.
+- name: Verify the staged archive digest before extraction
+  ansible.builtin.stat:
+    path: '{{ openssh_build_dir.path }}/binary.tar.gz'
+    checksum_algorithm: sha256
+  register: openssh_binary_staged_digest
+
+- name: Require an exact match to the approved digest
+  ansible.builtin.assert:
+    quiet: true
+    that: openssh_binary_staged_digest.stat.checksum == openssh_binary_artifact.sha256
+    fail_msg: 'Binary SHA-256 mismatch; refusing to extract or fall back to source.'
+
+# No hardlinks/symlinks, traversal, device nodes or privileged modes are
+# expected in our archive format. Validate before unarchive, not after.
+- name: Reject unsafe archive paths and member types before extraction
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - |
+        import sys, tarfile
+        from pathlib import PurePosixPath
+        seen = set()
+        with tarfile.open(sys.argv[1], 'r:gz') as archive:
+            for member in archive:
+                path = PurePosixPath(member.name)
+                if (path.is_absolute() or '..' in path.parts or path in seen
+                        or not (member.isfile() or member.isdir())
+                        or member.mode & 0o6022):
+                    raise SystemExit(f'Unsafe archive member: {member.name}')
+                seen.add(path)
+      - '{{ openssh_build_dir.path }}/binary.tar.gz'
+  changed_when: false
+
+- name: Create unprivileged staging directory
+  ansible.builtin.file:
+    path: '{{ openssh_build_dir.path }}/tree'
+    state: directory
+    mode: '0755'
+
+- name: Extract reviewed binary archive as the login user
+  ansible.builtin.unarchive:
+    src: '{{ openssh_build_dir.path }}/binary.tar.gz'
+    dest: '{{ openssh_build_dir.path }}/tree'
+    remote_src: true
+    extra_opts: [--no-same-owner, --same-permissions]
+
+- name: Record downloaded staging tree for common validation and publication
+  ansible.builtin.set_fact:
+    openssh_staged_tree: '{{ openssh_build_dir.path }}/tree'

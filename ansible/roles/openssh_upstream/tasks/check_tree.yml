@@ -1,0 +1,115 @@
+---
+# Verification is read-only, for either staging or an installed prefix.
+# The build record is provenance metadata, not a signature over installed
+# binaries. Fail closed on unexpected paths, ownership or capabilities.
+- name: Inspect installation build record
+  ansible.builtin.stat:
+    path: '{{ openssh_check_tree }}/BUILD-INFO'
+    follow: false
+  register: openssh_record_stat
+
+- name: Refuse to adopt an unrecorded installation
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - openssh_record_stat.stat.isreg | default(false)
+      - openssh_record_stat.stat.uid | default(-1) == (openssh_check_owner | int)
+      - openssh_record_stat.stat.mode | default('') == '0644'
+    fail_msg: 'Unrecognized existing prefix. Inspect it manually; this role will not overwrite it.'
+
+- name: Read non-secret installation build record
+  ansible.builtin.slurp:
+    src: '{{ openssh_check_tree }}/BUILD-INFO'
+  register: openssh_record
+
+- name: Require matching release, platform, compiled prefix and test record
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - ('version=' ~ openssh_release.version) in (openssh_record.content | b64decode).splitlines()
+      - ('source_sha256=' ~ openssh_release.sha256) in (openssh_record.content | b64decode).splitlines()
+      - ('source_signer=' ~ openssh_release.signer) in (openssh_record.content | b64decode).splitlines()
+      - ('platform=' ~ openssh_platform) in (openssh_record.content | b64decode).splitlines()
+      - ('prefix=' ~ openssh_prefix) in (openssh_record.content | b64decode).splitlines()
+      - '"unit_tests=passed" in (openssh_record.content | b64decode).splitlines()'
+      - not (openssh_run_full_tests | bool) or 'full_regression_tests=passed' in (openssh_record.content | b64decode).splitlines()
+    fail_msg: 'Build record differs from requested release or test policy. Do not overwrite; inspect the existing installation.'
+
+# The directory ancestors of the executable paths must not be writable by
+# an unprivileged account or redirected through symlinks.
+- name: Inspect executable directories
+  ansible.builtin.stat:
+    path: '{{ openssh_check_tree }}/{{ item }}'
+    follow: false
+    get_checksum: false
+  loop: ['.', bin, sbin, libexec]
+  register: openssh_exec_dirs
+
+- name: Require owned, non-symlink executable directories
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - item.stat.isdir | default(false)
+      - not item.stat.islnk | default(false)
+      - item.stat.uid | default(-1) == (openssh_check_owner | int)
+      - item.stat.mode | default('') == '0755'
+  loop: '{{ openssh_exec_dirs.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+
+- name: Check required installed executables
+  ansible.builtin.stat:
+    path: '{{ openssh_check_tree }}/{{ item }}'
+    follow: false
+  loop: [bin/ssh, bin/ssh-keygen, bin/ssh-agent, bin/ssh-add, bin/scp, bin/sftp, bin/ssh-keyscan, sbin/sshd, libexec/sshd-auth, libexec/sshd-session, libexec/sftp-server, libexec/ssh-keysign, libexec/ssh-pkcs11-helper, libexec/ssh-sk-helper]
+  register: openssh_installed_bins
+
+- name: Require regular executable files owned by the expected user
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - item.stat.isreg | default(false)
+      - item.stat.uid | default(-1) == (openssh_check_owner | int)
+      - item.stat.mode | default('') == '0755'
+  loop: '{{ openssh_installed_bins.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+
+# These are already trusted binaries from a verified source build or an
+# explicitly pinned archive. ldd is NOT a safe probe for untrusted executables.
+- name: Verify runtime library resolution for each required executable
+  ansible.builtin.command:
+    argv: [ldd, '{{ openssh_check_tree }}/{{ item.item }}']
+  loop: '{{ openssh_installed_bins.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+  register: openssh_linkage
+  environment:
+    LC_ALL: C
+  changed_when: false
+  check_mode: false
+  failed_when: >-
+    openssh_linkage.rc != 0 or
+    'not found' in (openssh_linkage.stdout ~ openssh_linkage.stderr)
+
+# ssh -V and ssh -Q are safe read-only probes and must run even in check mode.
+- name: Check installed client version
+  ansible.builtin.command:
+    argv: ['{{ openssh_check_tree }}/bin/ssh', -V]
+  register: openssh_installed_version
+  changed_when: false
+  check_mode: false
+  failed_when: openssh_installed_version.rc != 0 or not openssh_installed_version.stderr.startswith('OpenSSH_' ~ openssh_release.version ~ ',')
+
+- name: Verify compiled hybrid algorithm capabilities
+  ansible.builtin.command:
+    argv: ['{{ openssh_check_tree }}/bin/ssh', -Q, '{{ item.query }}']
+  loop:
+    - {query: kex, required: mlkem768x25519-sha256}
+    - {query: key, required: ssh-mldsa44-ed25519}
+    - {query: sig, required: ssh-mldsa44-ed25519}
+  register: openssh_installed_query
+  changed_when: false
+  check_mode: false
+  failed_when: openssh_installed_query.rc != 0 or item.required not in openssh_installed_query.stdout_lines
+

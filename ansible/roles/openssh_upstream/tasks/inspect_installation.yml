@@ -1,0 +1,110 @@
+---
+# One installation: locate both executables, then query versions and the
+# client's compiled algorithms. ssh -Q does NOT contact a remote server.
+# Inspect the server version independently: its capabilities and live policy
+# must not be inferred from the client's algorithm list.
+- name: Locate {{ openssh_probe.label }} client
+  ansible.builtin.stat:
+    path: '{{ openssh_probe.client }}'
+    follow: true
+    get_checksum: false
+    get_mime: false
+  register: openssh_probe_client
+
+- name: Locate {{ openssh_probe.label }} server
+  ansible.builtin.stat:
+    path: '{{ openssh_probe.server }}'
+    follow: true
+    get_checksum: false
+    get_mime: false
+  register: openssh_probe_server
+
+- name: Read {{ openssh_probe.label }} client version
+  ansible.builtin.command:
+    argv: ['{{ openssh_probe.client }}', -V]
+  register: openssh_probe_client_version
+  when: openssh_probe_client.stat.executable | default(false)
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# Older sshd releases may print the version with usage and exit nonzero.
+- name: Read {{ openssh_probe.label }} server version
+  ansible.builtin.command:
+    argv: ['{{ openssh_probe.server }}', -V]
+  register: openssh_probe_server_version
+  when: openssh_probe_server.stat.executable | default(false)
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read {{ openssh_probe.label }} compiled key exchange, key and signature algorithms
+  ansible.builtin.command:
+    argv: ['{{ openssh_probe.client }}', -Q, '{{ item.query }}']
+  loop:
+    - query: kex
+      label: Hybrid key exchange
+      required: mlkem768x25519-sha256
+      pattern: '^(mlkem|sntrup)'
+    - query: key
+      label: Hybrid public keys
+      required: ssh-mldsa44-ed25519
+      pattern: '^ssh-mldsa.*-ed25519'
+    - query: sig
+      label: Hybrid signatures
+      required: ssh-mldsa44-ed25519
+      pattern: '^ssh-mldsa.*-ed25519'
+  loop_control:
+    label: '{{ item.query }}'
+  register: openssh_probe_algorithms
+  when: openssh_probe_client.stat.executable | default(false)
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# Only the summary is shown by default. Do not treat an unsuccessful query
+# as an empty but authoritative algorithm list. Require exact identifier
+# matches; draft composite keys do not satisfy the finalized target policy.
+- name: Summarize {{ openssh_probe.label }} and explain capability gaps
+  ansible.builtin.debug:
+    msg: |-
+      {{ openssh_probe.label }}
+      Client: {{ openssh_probe.client }}
+      {% if not openssh_probe_client.stat.exists %}
+        Not installed at this path.
+      {% elif not (openssh_probe_client.stat.executable | default(false)) %}
+        Present but not executable.
+      {% else %}
+        {{ ((openssh_probe_client_version.stdout_lines | default([])) + (openssh_probe_client_version.stderr_lines | default([]))) | select('search', 'OpenSSH_') | join('; ') or 'Version unknown (see -v).' }}
+      {% endif %}
+      Server: {{ openssh_probe.server }}
+      {% if not openssh_probe_server.stat.exists %}
+        Not installed at this path.
+      {% elif not (openssh_probe_server.stat.executable | default(false)) %}
+        Present but not executable.
+      {% else %}
+        {{ ((openssh_probe_server_version.stdout_lines | default([])) + (openssh_probe_server_version.stderr_lines | default([]))) | select('search', 'OpenSSH_') | join('; ') or 'Version unknown (see -v).' }}
+      {% endif %}
+      {% if openssh_probe_client.stat.executable | default(false) %}
+      Client capability checks (compiled support, not negotiation):
+      {% for result in openssh_probe_algorithms.results %}
+        {{ result.item.label }}:
+      {% if result.rc | default(1) != 0 %}
+          Unknown: ssh -Q {{ result.item.query }} failed.
+      {% else %}
+          Found: {{ result.stdout_lines | select('search', result.item.pattern) | join(', ') or 'none' }}
+          Target {{ result.item.required }}: {{ 'supported' if result.item.required in result.stdout_lines else 'NOT supported' }}
+      {% endif %}
+      {% endfor %}
+      {% else %}
+      Client capabilities not tested; executable unavailable.
+      {% endif %}
+      Server authentication policy, host trust and actual login: NOT tested.
+
+- name: Show raw {{ openssh_probe.label }} probe results with -v
+  ansible.builtin.debug:
+    msg:
+      client_version: '{{ openssh_probe_client_version }}'
+      server_version: '{{ openssh_probe_server_version }}'
+      algorithms: '{{ openssh_probe_algorithms }}'
+    verbosity: 1
