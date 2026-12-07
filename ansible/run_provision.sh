@@ -14,11 +14,9 @@ bash run_provision.sh --check --diff
 bash run_provision.sh -K
 
 # Apply with interactive hardware-backed sudo (local terminal only).
-# Test this first on systems where sudo needs a token or other interaction.
-# Do not combine with -K. The timeout applies to each become operation.
-bash run_provision.sh \
-    -e ansible_become_flags=-H \
-    -e ansible_local_become_success_timeout=120
+# Askpass sends sudo prompts to this terminal, without Ansible reading a password.
+# Do not combine with -K. Later privileged tasks may prompt again.
+PROVISION_INTERACTIVE_SUDO=1 bash run_provision.sh
 
 # Alternatively, reuse cached sudo authentication if the policy allows it.
 sudo -v
@@ -87,15 +85,44 @@ fi
 printf 'Using uv: %s\n' "$(command -v "$UV")"
 "$UV" --version || exit 1
 
-# Run Ansible with Python 3.13 even on Jammy, whose system Python is older.
-# uv supplies the controller interpreter if necessary. The playbook still
-# uses /usr/bin/python3 for system tasks (e.g. apt) on the managed machine.
-# Standard Ansible output, just easier to read. These settings apply only to
-# this invocation. Keep task names, warnings, failures and the normal recap.
-# The actual setup lives in provision.yml. Add roles there as needed.
-# Pass -K only when you want Ansible to ask for your sudo password.
-ANSIBLE_CALLBACK_RESULT_FORMAT=yaml \
-ANSIBLE_DISPLAY_SKIPPED_HOSTS=false \
-ANSIBLE_SHOW_TASK_PATH_ON_FAILURE=true \
-"$UV" tool run --python 3.13 --from 'ansible-core>=2.18,<2.21' ansible-playbook \
-    -i localhost, "$PROVISION_DPATH/provision.yml" "$@"
+# Optional interactive sudo for machines that require hardware-backed PAM.
+# Ansible workers do not necessarily retain the controlling terminal.
+# Sudo askpass can read from our original terminal instead. Keep these
+# environment variables scoped to this invocation, including when pasted.
+(
+    BECOME_ARGS=()
+    if [[ "${PROVISION_INTERACTIVE_SUDO:-0}" == 1 ]]; then
+        for arg in "$@"; do
+            if [[ "$arg" == --ask-become-pass || "$arg" == --ask-become-pass=* || "$arg" =~ ^-[^-]*K ]]; then
+                echo "Interactive sudo mode cannot be combined with -K / --ask-become-pass." >&2
+                exit 1
+            fi
+        done
+
+        PROVISION_TTY="$(tty)" || {
+            echo "Interactive sudo needs a terminal. Run this from an interactive shell." >&2
+            exit 1
+        }
+        SUDO_ASKPASS="$(realpath "$PROVISION_DPATH/sudo_askpass.sh")" || exit 1
+        if [[ ! -x "$SUDO_ASKPASS" ]]; then
+            echo "Missing executable askpass helper: $SUDO_ASKPASS" >&2
+            exit 1
+        fi
+        export PROVISION_TTY SUDO_ASKPASS
+        BECOME_ARGS=(-e '{"ansible_become_flags":"-H -A","ansible_local_become_success_timeout":120}')
+        echo "Using interactive sudo via $PROVISION_TTY (password or hardware token as requested by PAM)."
+    fi
+
+    # Run Ansible with Python 3.13 even on Jammy, whose system Python is older.
+    # uv supplies the controller interpreter if necessary. The playbook still
+    # uses /usr/bin/python3 for system tasks (e.g. apt) on the managed machine.
+    # Standard Ansible output, just easier to read. These settings apply only
+    # to this invocation. Keep warnings, failures and the normal recap.
+    # The actual setup lives in provision.yml. Add roles there as needed.
+    # Pass -K only for ordinary password sudo, not interactive askpass mode.
+    ANSIBLE_CALLBACK_RESULT_FORMAT=yaml \
+    ANSIBLE_DISPLAY_SKIPPED_HOSTS=false \
+    ANSIBLE_SHOW_TASK_PATH_ON_FAILURE=true \
+    "$UV" tool run --python 3.13 --from 'ansible-core>=2.18,<2.21' ansible-playbook \
+        -i localhost, "$PROVISION_DPATH/provision.yml" "${BECOME_ARGS[@]}" "$@"
+)

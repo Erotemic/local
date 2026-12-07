@@ -205,11 +205,11 @@
           For password-based sudo, rerun with -K and the correct password.
           For interactive PAM or a hardware token, run sudo -v in the same
           terminal, then try the playbook without -K if cached sudo is permitted.
-          If cached sudo fails on a local terminal, try native interactive sudo:
-            bash run_provision.sh -e ansible_become_flags=-H -e ansible_local_become_success_timeout=120
+          If cached sudo fails, use the local interactive askpass mode:
+            PROVISION_INTERACTIVE_SUDO=1 bash run_provision.sh
           Do not pass -K in this mode. It may prompt again for later tasks.
-          This depends on sudo/PAM supporting interaction through the original
-          terminal. Do not disable MFA or run the entire playbook as root.
+          This requires a local terminal and compatible sudo/PAM interaction.
+          Do not disable MFA or run the entire playbook as root.
           No OpenSSH dependency installation or build has been started.
 
 # The apt solver is relevant only to source builds. Binary downloads must

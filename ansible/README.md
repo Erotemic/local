@@ -50,30 +50,30 @@ that authentication. The role probes become before doing privileged work.
 A cached credential can expire during a long build; the probe does not
 bypass MFA or guarantee later privileged tasks will succeed.
 
-If cached authentication does not work, try native interactive sudo on the
-local controller's terminal, with no `-K`:
+If cached authentication does not work, use the optional interactive sudo
+mode from your local terminal:
 
 ```sh
-# First isolate privilege escalation from provisioning.
-uvx --python 3.13 --from 'ansible-core>=2.18,<2.21' \
-    ansible localhost -i localhost, -c local -b \
-    -e ansible_python_interpreter=/usr/bin/python3 \
-    -e ansible_become_flags=-H \
-    -e ansible_local_become_success_timeout=120 \
-    -m ansible.builtin.command -a 'id'
-
-# If the test succeeds, use the same options for provisioning.
-bash run_provision.sh \
-    -e ansible_become_flags=-H \
-    -e ansible_local_become_success_timeout=120
+PROVISION_INTERACTIVE_SUDO=1 bash run_provision.sh
 ```
 
-This removes sudo's `-S` (stdin password) and `-n` (noninteractive) flags.
-Sudo can try to authenticate on the controlling terminal instead. The local
-become timeout option requires ansible-core 2.19 or later. Actual PAM support
-varies; be prepared for additional prompts during later privileged tasks.
-This is not a remote or unattended authentication solution. Do not change
-sudoers or PAM just for this playbook. Dry runs never execute the probe.
+No `-K` in this mode. The wrapper exports the terminal path and selects the
+small `sudo_askpass.sh` helper. Standard Ansible passes `-H -A` to sudo, which
+uses the helper for password prompts instead of asking Ansible to provide a
+password. The helper reads the response without echoing from the original
+terminal and returns it directly to sudo; it stores no password, changes no
+sudoers or PAM settings, and runs as the regular user. PAM still decides
+whether additional authentication (e.g. YubiKey touch) is required.
+
+Ansible has a 120-second timeout per become operation in this mode (the
+local become timeout requires ansible-core 2.19 or later). The terminal and
+askpass environment is limited to this invocation. You may be prompted
+multiple times as the playbook executes privileged tasks. A PAM status message
+printed to stdout may cause Ansible to warn about junk after JSON; check the
+actual task result, and do not ignore failures. This mechanism is only for
+local interactive provisioning, not for remote or unattended runs. Normal
+`--check --diff` needs no special sudo mode. No change to the system sudo
+policy is necessary.
 
 The wrapper uses the built-in default
 callback in YAML result format, hides skipped task/host results and shows the
