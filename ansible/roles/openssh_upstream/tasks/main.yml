@@ -1,41 +1,19 @@
 ---
-# Start here when reading the role. Inspection never changes the target.
-# Installation is opt-in; check mode follows the same planning/validation
-# path but skips all mutations. The stock SSH service is not managed here.
-# dpkg reports the installed userland architecture even on a Pi with a
-# 64-bit kernel and 32-bit userland. Never infer binary compatibility from uname.
-- name: Read Ubuntu package architecture (also in check mode)
-  ansible.builtin.command:
-    argv: [dpkg, --print-architecture]
-  register: openssh_dpkg_arch
-  changed_when: false
-  check_mode: false
-  when: ansible_facts.os_family == 'Debian'
+# A daemon transition is explicit. Recovery must not require a successful
+# build, a current release pin, or a working upstream client.
+- name: Validate the requested production server operation
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - openssh_server_action | default('none') in ['none', 'prepare', 'enable', 'confirm', 'rollback', 'status']
+      - openssh_server_action | default('none') not in ['prepare', 'enable'] or openssh_install | bool
+      - openssh_server_action | default('none') == 'none' or not (openssh_server_pilot | default(false) | bool)
+    fail_msg: 'Use one production action at a time; prepare/enable require openssh_install=true. Run the isolated pilot separately.'
 
-- name: Identify the build and binary compatibility platform
-  ansible.builtin.set_fact:
-    openssh_platform: '{{ ansible_facts.distribution | lower }}{{ ansible_facts.distribution_version }}-{{ openssh_dpkg_arch.stdout | default(ansible_facts.architecture) | trim }}'
+- name: Inspect or provision upstream SSH software
+  ansible.builtin.include_tasks: software.yml
+  when: openssh_server_action | default('none') in ['none', 'prepare', 'enable']
 
-- name: Explain the requested OpenSSH operation
-  ansible.builtin.debug:
-    msg: |-
-      {% if not (openssh_install | bool) %}
-      INSPECT: Report existing SSH software and compiled capabilities only.
-      {% elif ansible_check_mode %}
-      DRY RUN: Inspect and plan installation of OpenSSH {{ openssh_release.version }}.
-      No apt refresh, dependency changes, downloads, builds or publication.
-      {% else %}
-      APPLY: Install or verify OpenSSH {{ openssh_release.version }} alongside system SSH.
-      {% endif %}
-      Target: {{ openssh_prefix }}
-      Platform: {{ openssh_platform }}
-      Requested method: {{ openssh_install_method }} (no unreviewed binary downloads).
-      Ubuntu SSH binaries, keys, configuration and services are not replaced.
-      Compiled algorithm support is not evidence of a successful SSH login.
-
-- name: Inspect installed and available SSH software
-  ansible.builtin.import_tasks: inspect.yml
-
-- name: Plan or provision the requested upstream version
-  ansible.builtin.include_tasks: install.yml
-  when: openssh_install | bool
+- name: Manage the production SSH server explicitly
+  ansible.builtin.include_tasks: server.yml
+  when: openssh_server_action | default('none') != 'none'

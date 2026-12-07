@@ -1,0 +1,81 @@
+---
+# Only verified prefixes arrive here for prepare/enable, following the
+# normal install/verify path. Other actions bypass software provisioning.
+- name: Explain the production SSH transition
+  ansible.builtin.debug:
+    msg: |-
+      {{ 'DRY RUN: would perform' if ansible_check_mode else 'Production server action:' }} {{ openssh_server_action }}.
+      {% if openssh_server_action in ['prepare', 'enable'] %}
+      Versioned server: {{ openssh_prefix }}/sbin/sshd
+      Preserve /etc/ssh/sshd_config, included settings, PAM and existing host keys.
+      Generate a persistent hybrid host key if needed; never import a user private key.
+      Refuse unsupported service overrides or incompatible production configuration.
+      {% endif %}
+      prepare: stage and validate; leave the distribution listener running.
+      enable: switch to local-openssh-server.service with a 10-minute rollback timer.
+      confirm: only after a fresh port-22 login; keep the new daemon at boot.
+      rollback: restore original stock service/socket activation.
+      Ordinary provisioning does not change the selected server.
+      {% if ansible_check_mode %}
+      No root changes, keys, unit activation or production config validation in check mode.
+      {% endif %}
+
+- name: Inspect whether the production control helper exists
+  ansible.builtin.stat:
+    path: /opt/openssh/server-control.py
+    follow: false
+  register: openssh_server_helper
+
+- name: Refuse an unexpected existing production control helper
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - openssh_server_helper.stat.isreg | default(false)
+      - not openssh_server_helper.stat.islnk | default(false)
+      - openssh_server_helper.stat.uid == 0
+      - openssh_server_helper.stat.mode == '0755'
+    fail_msg: 'Unexpected /opt/openssh/server-control.py; inspect manually.'
+  when: openssh_server_helper.stat.exists
+
+- name: Install the root-owned transaction helper after software verification
+  become: true
+  ansible.builtin.copy:
+    src: server-control.py
+    dest: /opt/openssh/server-control.py
+    owner: root
+    group: root
+    mode: '0755'
+  when:
+    - openssh_server_action in ['prepare', 'enable']
+    - not ansible_check_mode
+
+- name: Require a previously prepared production helper for recovery operations
+  ansible.builtin.assert:
+    quiet: true
+    that: openssh_server_helper.stat.exists
+    fail_msg: 'No production transition helper installed. Run prepare first; stock SSH has not been switched by this role.'
+  when:
+    - openssh_server_action in ['confirm', 'rollback']
+    - not ansible_check_mode
+
+- name: Run the requested production transaction
+  become: true
+  ansible.builtin.command:
+    argv: >-
+      {{ ['/usr/bin/python3', '/opt/openssh/server-control.py', openssh_server_action] +
+         ([openssh_prefix] if openssh_server_action in ['prepare', 'enable'] else []) }}
+  register: openssh_server_result
+  changed_when: openssh_server_action != 'status' and 'CHANGED:' in openssh_server_result.stdout
+  when:
+    - not ansible_check_mode
+    - openssh_server_action != 'status' or openssh_server_helper.stat.exists
+
+- name: Report the production transaction result
+  ansible.builtin.debug:
+    msg: '{{ openssh_server_result.stdout_lines }}'
+  when: openssh_server_result.stdout_lines is defined
+
+- name: Report an unprepared host
+  ansible.builtin.debug:
+    msg: 'No production server transaction helper installed. Inspect the stock ssh.service and ssh.socket using systemctl.'
+  when: openssh_server_action == 'status' and not openssh_server_helper.stat.exists

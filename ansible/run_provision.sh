@@ -40,6 +40,19 @@ bash run_provision.sh -K -e openssh_export_binary=true
 # Test the installed SSH server on loopback, then automatically stop it
 bash run_provision.sh -K -e openssh_server_pilot=true
 
+# Prepare the normal port-22 daemon; preserve the running stock service.
+bash run_provision.sh -K -e openssh_server_action=prepare
+
+# Cut over with automatic rollback in 10 minutes. Keep the old session open.
+bash run_provision.sh -K -e openssh_server_action=enable
+
+# ONLY after a fresh remote login to port 22 succeeds:
+bash run_provision.sh -K -e openssh_server_action=confirm
+
+# Inspect or restore the distribution daemon (no software build needed).
+bash run_provision.sh -K -e openssh_server_action=status
+bash run_provision.sh -K -e openssh_server_action=rollback
+
 # Prepare a new release pin (change the example version as appropriate)
 bash openssh_release_pin.sh 10.6p2
 '

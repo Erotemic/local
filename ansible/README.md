@@ -488,7 +488,7 @@ again; the old installed tree must still pass verification. For immediate
 access to the distribution client, invoke `/usr/bin/ssh` directly or remove
 the PATH preference. Remove a versioned prefix only after confirming no
 process or configuration uses it; there is no automatic deletion or daemon
-switch.
+switch during ordinary software provisioning. See Production server activation below.
 
 ## Private repository integration
 
@@ -525,9 +525,9 @@ at installation time.
 ## Temporary server integration test (opt-in)
 
 Software provisioning and client selection alone do not upgrade the running
-SSH server. The public role intentionally leaves `ssh.service`, `ssh.socket`,
+SSH server. Ordinary software provisioning intentionally leaves `ssh.service`, `ssh.socket`,
 `/etc/ssh` and all real authorization files alone. A separate optional pilot
-exercises the newly installed daemon before we consider taking over port 22.
+exercises the newly installed daemon before taking over port 22 explicitly (see below).
 
 After the base OS is healthy, run these commands on the target as its regular
 user. The same recipe works on Ubuntu 22.04 or 24.04 and selects the correct
@@ -600,5 +600,178 @@ configuration. It does not establish compatibility with custom Match blocks,
 CA rules, PAM MFA policies, forwarding rules, existing host keys, or Ubuntu's
 socket activation. Actual cross-machine authentication and production policy
 must be verified separately. Do not make port 22 point to this test service.
-The subsequent production transition should preserve ordinary `ssh host`
-usage, validate the actual host policy, and use a recoverable cutover.
+The production transition below is separate from the pilot and does not reuse
+its credentials or configuration.
+
+## Production server activation (explicit opt-in)
+
+After the isolated pilot and a cross-machine login using your actual hybrid
+identity succeed, use this operation to make the verified upstream daemon
+serve the normal port 22. The existing SSH connection should stay open; keep
+console access available on the first machine. Do not enable on many machines
+at once until one activation and rollback have been tested. No private keys
+or per-machine identity choices belong in this public repo.
+
+### 1. Prepare without changing the listener
+
+On the target (Ubuntu Jammy or Noble, as the ordinary login account):
+
+```sh
+cd ~/local/ansible
+bash run_provision.sh --check --diff -e openssh_server_action=prepare
+bash run_provision.sh -K -e openssh_server_action=prepare
+```
+
+For hardware-backed sudo use `PROVISION_INTERACTIVE_SUDO=1 bash run_provision.sh`
+without `-K`, as for other provisioning tasks. Check mode is a plan only; real
+production configuration validation needs root to read the host private keys.
+Prepare provisions/reuses the pinned version, creates a persistent hybrid
+host key `/etc/ssh/ssh_host_mldsa44_ed25519_key` if needed, then validates the
+actual SSH configuration with both daemons. It creates an independent wrapper
+configuration at `/etc/local-openssh-server/sshd_config` which includes the
+stock `/etc/ssh/sshd_config` and its includes, and explicitly supplies all
+existing stock host keys and the hybrid key. It prints the fingerprint and
+an effective configuration diff. It does not switch services, edit the stock
+configuration, add real authorized keys, change firewall policy, or weaken MFA.
+The public host key can be read without sudo. Do not regenerate it on each run.
+
+Review the diff and any compatibility errors before proceeding. This version
+supports standard port 22 and distribution service/socket units. It refuses
+custom ExecStart, nonempty SSHD_OPTS, custom systemd service/socket overrides
+(other than recognized Ubuntu-generated socket settings and the old stock
+socket dependency), unusual boot states, global security-sensitive policy
+mismatches and explicit algorithm policies that exclude hybrid algorithms.
+A real login still needs to establish Match-specific settings, PAM behavior,
+access-control rules, forwarding and any custom subsystems. Existing SFTP
+subsystem paths remain as configured. Host-key paths are captured during
+prepare; if rotating/removing old host keys, review and re-prepare the wrapper.
+
+### 2. Authorize your actual key and pin the host identity before cutover
+
+On the client, make sure the desired hybrid public key is in the **real**
+authorization file (the pilot used a disposable separate file). With standard
+`~/.ssh/authorized_keys`, use `ssh-copy-id -i /path/to/your-hybrid-key.pub host`
+over the existing trusted SSH connection. Otherwise follow your existing
+private identity management or configured AuthorizedKeysCommand. Do not copy
+a private user key onto the server.
+
+Fetch the new public host key over that same trusted, already authenticated
+stock SSH connection. For example, with SSH alias `jojo`:
+
+```sh
+ssh -o StrictHostKeyChecking=yes -o ControlPath=none jojo \
+    cat /etc/ssh/ssh_host_mldsa44_ed25519_key.pub
+```
+
+Save the public key under the alias in a dedicated known-hosts file on the
+client (see strict test below). Compare its fingerprint against the output
+of prepare. Do not use unauthenticated `ssh-keyscan` output as a trust anchor
+and do not remove previously trusted classical host keys. If only an old
+client is available, the existing host keys still work for that client.
+
+### 3. Enable with a rollback deadline
+
+On the target, in the existing session:
+
+```sh
+bash run_provision.sh -K -e openssh_server_action=enable
+```
+
+This repeats production validation and records the initial active and enabled
+states of Ubuntu's `ssh.service` and (if present) `ssh.socket`. It persists and
+arms `local-openssh-server-rollback.timer` before changing stock activation.
+It masks the stock units **without deleting their original enablement links**,
+stops the stock socket and listener, then enables and starts
+`local-openssh-server.service`. The new listener uses an absolute versioned
+upstream binary and its matching helpers; it never follows `/opt/openssh/current`.
+The unit uses `KillMode=process`, like stock Ubuntu SSH, to preserve existing
+sessions when stopping the listener. Do not rely on the old session surviving;
+the independent systemd rollback timer is the recovery mechanism.
+
+The transaction helper checks that the actual versioned listener owns port 22.
+If startup fails it attempts immediate restoration. If the operator does not
+confirm within 10 minutes, the independent timer restores the stock listener.
+The timer is enabled at boot while pending (the 10-minute interval restarts on
+reboot), so interrupted pending cutovers remain recoverable. The recovery unit
+retries failed rollback operations. Repeating `enable` does not extend the
+confirmation window. Do not concurrently modify SSH units/configuration or
+upgrade the OS while a transaction is pending.
+
+### 4. Verify from a separate client and confirm
+
+Use a new connection, not a reused ControlMaster. First verify ordinary SSH
+with the existing host identity. Then explicitly require hybrid KEX, host
+and user authentication, using the prepared host key pinned in a separate
+known-hosts file. Example using `jojo` and a locally held hybrid identity:
+
+```sh
+/opt/openssh/current/bin/ssh -o ControlPath=none -o BatchMode=yes jojo 'hostname; id'
+
+# HOST, KEY and TRUST refer to your private client configuration/files.
+# Create TRUST before enabling: a single line, `jojo <type> <public-key>`.
+/opt/openssh/current/bin/ssh -vvv -p 22 \
+    -o ControlPath=none -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none \
+    -o HostKeyAlias=jojo -o "UserKnownHostsFile=$TRUST" -o GlobalKnownHostsFile=/dev/null \
+    -o StrictHostKeyChecking=yes -o UpdateHostKeys=no \
+    -o KexAlgorithms=mlkem768x25519-sha256 \
+    -o HostKeyAlgorithms=ssh-mldsa44-ed25519 \
+    -o PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519 \
+    -i "$KEY" jojo 'hostname; id'
+```
+
+Inspect `kex: algorithm`, `kex: host key algorithm`, `signing using` and
+`Authenticated to` in the debug log. Test any additional required access
+paths (e.g. SFTP, forwarding, MFA or other users) before confirming.
+On the server after successful fresh login:
+
+```sh
+cd ~/local/ansible
+bash run_provision.sh -K -e openssh_server_action=confirm
+```
+
+This commits the transaction and disarms rollback. Confirmation checks the
+listener and boot enablement; it cannot independently attest to your external
+login, so do not run it until you have verified access. The hybrid algorithms
+are available, not exclusive, during migration. New clients may still prefer
+known classical host keys or their existing user identities. Set strict
+per-host algorithm options and trust the persistent hybrid host key in your
+private client config when ready; do not globally break older hosts.
+
+### Inspect, reload, or restore
+
+```sh
+bash run_provision.sh -K -e openssh_server_action=status
+systemctl status local-openssh-server.service local-openssh-server-rollback.timer --no-pager
+sudo journalctl -u local-openssh-server.service -n 80 --no-pager
+sudo systemctl reload local-openssh-server.service
+
+# Return to Ubuntu SSH, even after confirmation (no rebuild):
+bash run_provision.sh -K -e openssh_server_action=rollback
+
+# Recovery from console if Ansible/uv/the checkout is unavailable:
+sudo /usr/bin/python3 /opt/openssh/server-control.py rollback
+```
+
+The original stock enablement links are never disabled and are unmasked on
+rollback. Rollback restores the original active socket/service combination
+and leaves the generated hybrid host key and upstream installation intact.
+The root-owned transaction helper is internal to this role; no new user
+CLI/package is needed. Stock packages remain installed. While the upstream
+server is selected, stock service/socket are masked; use the new service name
+for status/reload/restart. Stock package updates may report masked-unit notices;
+they do not update the pinned running daemon. Review OS upgrades separately.
+Ordinary provisioning changes the client selection only. To switch the server
+to a different version with this first implementation, restore stock, run the
+new release's pilot, and repeat prepare/enable/confirm. Do not remove a prefix
+that is still serving connections or needed by rollback. A failed or interrupted
+rollback can be retried via the helper; inspect its journal:
+
+```sh
+sudo journalctl -u local-openssh-server-rollback.service -n 100 --no-pager
+```
+
+Unit and transaction logic has mocked tests in
+`roles/openssh_upstream/tests/test_server_control.py`. Run with ordinary
+Python: `python3 -m unittest discover -s roles/openssh_upstream/tests -v`.
+These are not real systemd/Ubuntu SSH integration tests. Verify on a single
+locally recoverable machine first.
