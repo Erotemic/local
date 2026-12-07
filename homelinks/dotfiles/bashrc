@@ -641,3 +641,9 @@ export PATH="$GRADLE_HOME/bin:$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$ANDROI
 export GRADLE_HOME="$HOME/.local/share/gradle/gradle-8.9"
 export PATH="$GRADLE_HOME/bin:$PATH"
 # <<< ambition gradle env <<<
+
+# >>> kwconf global autocomplete >>>
+if [ -r /home/joncrall/.config/kwconf/argcomplete.bash ]; then
+    . /home/joncrall/.config/kwconf/argcomplete.bash
+fi
+# <<< kwconf global autocomplete <<<

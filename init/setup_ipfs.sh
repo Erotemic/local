@@ -465,6 +465,26 @@ lookup_new_hash(){
     done
 }
 
+generate_ipfs_hash_lines() {
+    IPFS_VERSION="v0.43.1"
+    #local ARCH FILENAME URL CONTENT HASH
+
+    for ARCH in amd64 arm64 riscv64; do
+        FILENAME="kubo_${IPFS_VERSION}_linux-${ARCH}.tar.gz"
+        URL="https://github.com/ipfs/kubo/releases/download/${IPFS_VERSION}/${FILENAME}.sha512"
+
+        CONTENT="$(curl -fsSL "$URL")" || return 1
+        HASH="${CONTENT%%[[:space:]]*}"
+
+        if [[ ! "$HASH" =~ ^[[:xdigit:]]{128}$ ]]; then
+            echo "Invalid SHA-512 for $FILENAME" >&2
+            return 1
+        fi
+
+        printf '        ["%s.sha512"]="%s"\n' "$FILENAME" "$HASH"
+    done
+}
+
 
 install_ipfs(){
     __doc__="
@@ -490,10 +510,13 @@ install_ipfs(){
     ARCH="$(dpkg --print-architecture)"
     echo "ARCH = $ARCH"
     #IPFS_VERSION="v0.29.0"
-    IPFS_VERSION="v0.41.0"
+    IPFS_VERSION="v0.43.1"
     #IPFS_KEY=kubo_${IPFS_VERSION}_linux-${ARCH}
     IPFS_KEY=kubo_${IPFS_VERSION}_linux-${ARCH}.tar.gz
-    URL="https://dist.ipfs.tech/kubo/${IPFS_VERSION}/${IPFS_KEY}"
+
+    #URL="https://dist.ipfs.tech/kubo/${IPFS_VERSION}/${IPFS_KEY}"
+    URL="https://github.com/ipfs/kubo/releases/download/${IPFS_VERSION}/${IPFS_KEY}"
+
     #IPFS_KEY=go-ipfs_${IPFS_VERSION}_linux-${ARCH}
     #URL="https://dist.ipfs.io/go-ipfs/${IPFS_VERSION}/${IPFS_KEY}.tar.gz"
     #declare -A IPFS_KNOWN_HASHES=(
@@ -504,16 +527,6 @@ install_ipfs(){
     #)
 
     declare -A IPFS_KNOWN_HASHES=(
-        ["kubo_v0.14.0_linux-amd64-sha512"]="d841cc5c727c41ba40a815bc1a63e2bc2b9e1ce591e5cd9815707bfcd4400f2d3700dbc18dfaa8460748279a89d2cc6086b1dedc2ab37d4d7dc4ab8f1c50e723"
-        ["kubo_v0.14.0_linux-arm64-sha512"]="aba56721621e4f4b42350bfe43fa50e2166e8841e65da948b24eb243d962effa4a6b8b8a55dac35fc34961b65d739d3ac0550654819e59804a66d211f95f822c"
-        ["kubo_v0.20.0_linux-amd64-sha512"]="2113053565c8e6ccd1c28b70ef2a12871d3485256b8d5c8576a1bacb530a91d1a9eaeb619368353355d236f75b2dbda205da6051004cffad7086edbbdd116951"
-        ["kubo_v0.20.0_linux-arm64-sha512"]="ba94be6d35ca77b056c4a9367122ce33484e21c0650e9001800f69bea27e5af1c84840e9df944542eaa909a9b50131a53a47a4cae56cbff5efcf30fe4282d2ad"
-        ["kubo_v0.21.0_linux-amd64-sha512"]="ae6be96a112159fee9994c1c9547cbaf71438eb0fa819e898ddfa677c964f15ec5c9698d1a2f121f2c7dac88b0d032938941d2bffa755fac61d9fcaa1829050f"
-        ["kubo_v0.21.0_linux-arm64-sha512"]="1eeb4015f135a1775e8cd96ab249f14a94306170bd714a97c3d907979022d7a5fb6a1070bf0e598e0b02bc439cf4f2a3e61901d5db245993fce29f6a7ce675d9"
-
-        ["kubo_v0.26.0_linux-amd64-sha512"]="4c1ac8d2750ea49a3dd1ef57654a6a2e46db7ce3cf5f44c5e99218c0da73d6b0e35216e4fc20ddba9d5073b1ffbba0c3ec39df7e48be110cac048cc0ddc840f5"
-        ["kubo_v0.26.0_linux-arm64-sha512"]="02406250d6a97b8aac2f0152158d38669f64574c0b1395755c9965666cbc288100c047df68a386a62fa4dce67cfa5f2d90c895a94f71ab9f7c7b0bdf19d8abd9"
-
         ["kubo_v0.29.0_linux-amd64-sha512"]="2df5191393e0dee5e7a6f301d56a3f9d19041dd4076bb78483af042fed3b107a08968c6853b5b84f3699139b1527556f9c812e6924ea079e8be5909dc77fe65b"
         ["kubo_v0.29.0_linux-arm64-sha512"]="40703f884caa717c24d95867facb23d485ca5d7f41a93c60e33c5adbdb67375159b5e3aa76daaebb61b7d0b10498154f6b23acc2f260a34e036f852df7e588d7"
 
@@ -533,6 +546,11 @@ install_ipfs(){
         ["kubo_v0.43.1_linux-amd64.tar.gz.sha512"]="ff53b2428794fc8cca39505d28c15b4cceaef4b90a09284f291f611fcdc8c06399690575fc89cbd4d85ef71f3652581296c6f2e710386f887c8edf36b6e89d71"
         ["kubo_v0.43.1_linux-arm64.tar.gz.sha512"]="70f082584651ef78fb5b07448be53bb0adf141aadcb7eea15ffa59bd9ca78fed46781c2cf5915b3528c591052f97486067fedb0a7a1415abd5bfd44942921501"
         ["kubo_v0.43.1_linux-riscv64.tar.gz.sha512"]="c53bea5f0f71b6e42239a239bc6d27044f4402724a0150d2875bd2d89429646301afc089678a18383c094e75fcd5e73ee7ac2936d524d5a9e7a5631438cbde26"
+
+        ["kubo_v0.43.1_linux-amd64.tar.gz.sha512"]="ff53b2428794fc8cca39505d28c15b4cceaef4b90a09284f291f611fcdc8c06399690575fc89cbd4d85ef71f3652581296c6f2e710386f887c8edf36b6e89d71"
+        ["kubo_v0.43.1_linux-arm64.tar.gz.sha512"]="70f082584651ef78fb5b07448be53bb0adf141aadcb7eea15ffa59bd9ca78fed46781c2cf5915b3528c591052f97486067fedb0a7a1415abd5bfd44942921501"
+        ["kubo_v0.43.1_linux-riscv64.tar.gz.sha512"]="c53bea5f0f71b6e42239a239bc6d27044f4402724a0150d2875bd2d89429646301afc089678a18383c094e75fcd5e73ee7ac2936d524d5a9e7a5631438cbde26"
+
     )
     #DST=$(basename "$URL")
     #EXPECTED_SHA512="$EXPECTED_HASH"
@@ -547,7 +565,7 @@ install_ipfs(){
     echo "EXPECTED_HASH = $EXPECTED_HASH"
     echo "BASENAME = $BASENAME"
     echo "URL = $URL"
-    curl_verify_hash "$URL" "$BASENAME" "$EXPECTED_HASH" sha512sum
+    curl_verify_hash "$URL" "$BASENAME" "$EXPECTED_HASH" sha512sum "-fL --retry 3"
 
     echo "BASENAME = $BASENAME"
     #rm -rf-ipfs/ipfs
@@ -1324,6 +1342,12 @@ tweaks(){
 
     sudo sysctl -w net.core.rmem_max=2500000
     sudo sysctl -w net.core.wmem_max=2500000
+
+    # To make numbers persist:
+    printf '%s\n' \
+        'net.core.rmem_max = 7500000' \
+        'net.core.wmem_max = 7500000' \
+        | sudo tee /etc/sysctl.d/90-kubo-udp.conf
 }
 
 
@@ -1573,4 +1597,12 @@ migrate_ipfs_backends(){
 
     sudo cp -a "$IPFS_PATH" "${IPFS_PATH}.backup"
 
+}
+
+jojo_backlog_notes(){
+    # Might be a good idea?
+    ipfs config Datastore.StorageMax 200GB
+
+    ipfs config --json Datastore.BlockKeyCacheSize 262144
+    ipfs config --json Datastore.BloomFilterSize 1048576
 }

@@ -82,7 +82,7 @@ upgrade_rocketpool_cli()
     ## --- Download Latest
 
     VERSION="latest"
-    VERSION="v1.20.5"
+    VERSION="v1.25.0"
     BASE_URL="https://github.com/rocket-pool/smartnode/releases/download/${VERSION}"
 
     curl -fL "${BASE_URL}/rocketpool-cli-linux-${ARCH}" -o ./rocketpool
@@ -94,7 +94,9 @@ upgrade_rocketpool_cli()
     # Sign key belongs to:
     # dante@rocketpool.net
     # https://github.com/0xfornax
-    curl -fL "${BASE_URL}/fornax-signing-key.asc" -o ./fornax-signing-key.asc
+    if ! [ -f ./fornax-signing-key.asc ] ; then
+        curl -fL "${BASE_URL}/fornax-signing-key.asc" -o ./fornax-signing-key.asc
+    fi
 
     # Verify in an isolated GPG home, without importing into your real keyring
     # and without assigning ultimate trust.
@@ -130,7 +132,7 @@ upgrade_rocketpool_cli()
     ./rocketpool --version
 
     # Stop the existing node
-    rocketpool service stop
+    rocketpool service stop --yes
     rocketpool --version
 
     # Move the new cli into place
@@ -142,7 +144,7 @@ upgrade_rocketpool_cli()
 
     #### TO UPGRADE FROM EXISTING INSTALL
     # https://docs.rocketpool.net/guides/node/updates.html#updating-the-smartnode-stack
-    rocketpool service install -d
+    rocketpool service install -d --yes
 
     # Check the changes that were made
     rocketpool service config

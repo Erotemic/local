@@ -263,5 +263,6 @@
 "chat.remoteAgentHosts": [],
 "workbench.iconTheme": "yarnspinner-icons",
 "editor.fontLigatures": false,
-"pi-vscode.path": "/home/agent/.local/bin/pi"
+"pi-vscode.path": "/home/agent/.local/bin/pi",
+"claudeCode.hideOnboarding": true
 }

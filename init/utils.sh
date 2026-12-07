@@ -1124,7 +1124,7 @@ curl_verify_hash(){
 
     # Download the file
     # shellcheck disable=SC2086
-    curl $CURL_OPTS "$URL" --output "$DST"
+    curl $CURL_OPTS "$URL" --output "$DST" || return $?
 
     # Verify the hash
     verify_hash "$DST" "$EXPECTED_HASH" "$HASHER" "$VERBOSE"

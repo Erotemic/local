@@ -58,6 +58,7 @@ endfu
 :call AuOnReadPatterns('set ft=cpp', '*.txx')
 :call AuOnReadPatterns('set ft=tex', '*.tex')
 :call AuOnReadPatterns('set ft=python', '*.py.tpl')
+:call AuOnReadPatterns('set ft=python', 'Snakefile')
 :call AuOnReadPatterns('set ft=cmake', '*.poly', '*.node', '.ele')
 :call AuOnReadPatterns('set ft=cython', '*.pyx', '.pxd')
 :call AuOnReadPatterns('set ft=dockerfile', '*.docker')

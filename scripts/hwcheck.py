@@ -16,12 +16,13 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 from typing import Any
 
-VERSION = "0.1.1"
+VERSION = "0.2.0"
 SECTIONS = ("disks", "md", "btrfs", "zfs", "ecc", "thermal", "logs")
 STATUS_RANK = {"INFO": 0, "OK": 0, "UNKNOWN": 1, "WARN": 2, "FAIL": 3}
 
@@ -133,6 +134,31 @@ def summary_status(issues: list[tuple[str, str]]) -> str:
     return "OK"
 
 
+
+def ata_188_triplet(raw: dict[str, Any]) -> tuple[int, int, int] | None:
+    """Decode *potentially* packed 16-bit words for ATA SMART attribute 188.
+
+    smartctl raw16 output is displayed as three words, most significant first.
+    This format is common on Seagate drives, but the meaning of ATA attributes
+    is vendor-specific. Never infer a universal three-counter interpretation.
+    """
+    value = as_int(raw.get("value"))
+    shown = raw.get("string")
+    if not isinstance(shown, str):
+        shown = raw.get("value")
+    if isinstance(shown, str):
+        m = re.fullmatch(r"\s*(\d+)\s+(\d+)\s+(\d+)\s*", shown)
+        if m:
+            words = tuple(int(m.group(i)) for i in (1, 2, 3))
+            if all(n <= 0xffff for n in words):
+                packed = (words[0] << 32) | (words[1] << 16) | words[2]
+                if value is None or packed == value:
+                    return words
+    if value is not None and 0xffff < value <= 0xffffffffffff:
+        return ((value >> 32) & 0xffff, (value >> 16) & 0xffff, value & 0xffff)
+    return None
+
+
 def smart_assessment(data: dict[str, Any], code: int | None) -> tuple[str, str, dict[str, Any]]:
     """Treat historical counters differently from live health failures."""
     issues: list[tuple[str, str]] = []
@@ -211,13 +237,32 @@ def smart_assessment(data: dict[str, Any], code: int | None) -> tuple[str, str, 
         if ident not in ata_ids:
             continue
         raw = attr.get("raw") or {}
-        val = as_int(raw.get("value")) if isinstance(raw, dict) else None
+        if not isinstance(raw, dict):
+            continue
+        val = as_int(raw.get("value"))
+        packed = ata_188_triplet(raw) if ident == 188 else None
+        if val is None and packed is not None:
+            val = (packed[0] << 32) | (packed[1] << 16) | packed[2]
         if val is None:
             continue
         metrics[f"ata_{ident}"] = val
         if val > 0:
             severity, name = ata_ids[ident]
-            issues.append((severity, f"{name}={val} (lifetime counter)"))
+            if ident == 188 and packed is not None:
+                high, mid, low = packed
+                metrics["ata_188_raw16_words"] = [high, mid, low]
+                metrics["ata_188_possible_timeout_count"] = low
+                # Treat the raw field as a vendor-specific encoding, not as
+                # billions of timeouts. Without manufacturer confirmation,
+                # the component meanings are intentionally qualified.
+                inferred = (f"likely {low} total timeouts on Seagate drives"
+                            if low else "total timeouts not established")
+                issues.append((severity,
+                    f"{name}: raw={val}; possible 16-bit packed fields "
+                    f"{high}/{mid}/{low} ({inferred}; "
+                    "verify with smartctl -v 188,raw16)"))
+            else:
+                issues.append((severity, f"{name}={val} (lifetime counter)"))
 
     temp = data.get("temperature") or {}
     if isinstance(temp, dict):
@@ -834,9 +879,382 @@ def positive_int(text: str) -> int:
     return value
 
 
-def main(argv: list[str] | None = None) -> int:
+
+# Diagnostics provisioning is intentionally separate from normal health checks.
+# All install targets are hard-coded Debian/Ubuntu package names; caller input
+# can select profiles, but cannot inject package names or shell commands.
+@dataclass(frozen=True)
+class ToolSpec:
+    package: str
+    commands: tuple[str, ...]
+    purpose: str
+
+
+TOOL_SPECS = (
+    ToolSpec("util-linux", ("lsblk", "findmnt"), "disk and mount discovery"),
+    ToolSpec("smartmontools", ("smartctl",), "ATA/NVMe SMART health"),
+    ToolSpec("mdadm", ("mdadm",), "md RAID investigation"),
+    ToolSpec("btrfs-progs", ("btrfs",), "Btrfs error/scrub status"),
+    ToolSpec("zfsutils-linux", ("zpool",), "ZFS pool/vdev status"),
+    ToolSpec("nvme-cli", ("nvme",), "additional NVMe diagnostics"),
+    ToolSpec("lm-sensors", ("sensors",), "hardware sensor reporting"),
+    ToolSpec("rasdaemon", ("rasdaemon", "ras-mc-ctl"), "RAS/MCE event collection"),
+    ToolSpec("memtester", ("memtester",), "online memory stress test"),
+    ToolSpec("tmux", ("tmux",), "persistent SSH diagnostic sessions"),
+)
+TOOLS_BY_PACKAGE = {spec.package: spec for spec in TOOL_SPECS}
+BASE_PACKAGES = ("util-linux", "smartmontools")
+STORAGE_PACKAGES = BASE_PACKAGES + (
+    "mdadm", "btrfs-progs", "zfsutils-linux", "nvme-cli")
+MEMORY_PACKAGES = ("rasdaemon", "memtester", "tmux")
+
+
+def executable_path(name: str) -> str | None:
+    """Account for /usr/sbin being absent from a normal user's PATH."""
+    found = shutil.which(name)
+    if found:
+        return found
+    for base in ("/usr/sbin", "/sbin", "/usr/bin", "/bin"):
+        full = Path(base) / name
+        if full.is_file() and os.access(full, os.X_OK):
+            return str(full)
+    return None
+
+
+def installed_deb(package: str) -> bool | None:
+    """True=installed, False=not installed, None=dpkg-query unavailable."""
+    if not executable_path("dpkg-query"):
+        return None
+    result = command(["dpkg-query", "-W", "-f=${Status}", package], 12)
+    if result.code == 0:
+        return result.stdout.strip() == "install ok installed"
+    return False
+
+
+def os_release_id() -> tuple[str, str]:
+    fields: dict[str, str] = {}
+    content = get_text(Path("/etc/os-release")) or ""
+    for line in content.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key in ("ID", "ID_LIKE"):
+            fields[key] = value.strip().strip('"\'')
+    return fields.get("ID", ""), fields.get("ID_LIKE", "")
+
+
+def apt_system_available() -> bool:
+    dist, similar = os_release_id()
+    family = set(similar.split()) | {dist}
+    return bool(family & {"ubuntu", "debian"}) and bool(
+        executable_path("apt-get") and executable_path("dpkg-query"))
+
+
+def auto_packages() -> tuple[list[str], list[str]]:
+    """Select only capabilities relevant to *detected* hardware/filesystems."""
+    wanted = set(BASE_PACKAGES)
+    reasons: list[str] = []
+    try:
+        sysblock = Path("/sys/block")
+        if any(p.name.startswith("md") and p.name[2:].isdigit()
+               for p in sysblock.iterdir()):
+            wanted.add("mdadm")
+    except OSError as ex:
+        reasons.append(f"md detection unavailable: {ex}")
+    disks, error = discover_disks(10.0)
+    if error:
+        reasons.append(error)
+    elif any((str(d.get("tran") or "") == "nvme") or
+             str(d.get("name") or "").startswith("nvme") for d in disks):
+        wanted.add("nvme-cli")
+    mounts, error = mounted_filesystems(10.0)
+    if error:
+        reasons.append(error)
+    else:
+        if any(d.get("fstype") == "btrfs" for d in mounts):
+            wanted.add("btrfs-progs")
+        if any(d.get("fstype") == "zfs" for d in mounts):
+            wanted.add("zfsutils-linux")
+    # zpool can exist with no mounted datasets (e.g. a pool with only zvols).
+    if Path("/proc/spl/kstat/zfs").exists():
+        wanted.add("zfsutils-linux")
+    if list(Path("/sys/devices/system/edac/mc").glob("mc[0-9]*")):
+        wanted.add("rasdaemon")
+    return [spec.package for spec in TOOL_SPECS if spec.package in wanted], reasons
+
+
+def selected_packages(profile: str, enable_rasdaemon: bool = False
+                      ) -> tuple[list[str], list[str]]:
+    issues: list[str] = []
+    if profile == "auto":
+        names, issues = auto_packages()
+    elif profile == "base":
+        names = list(BASE_PACKAGES)
+    elif profile == "storage":
+        names = list(STORAGE_PACKAGES)
+    elif profile == "memory":
+        names = list(MEMORY_PACKAGES)
+    elif profile == "all":
+        names = [spec.package for spec in TOOL_SPECS]
+    else:
+        raise ValueError(f"unknown tools profile {profile!r}")
+    if enable_rasdaemon and "rasdaemon" not in names:
+        names.append("rasdaemon")
+    return [spec.package for spec in TOOL_SPECS if spec.package in names], issues
+
+
+def tool_inventory(packages: list[str]) -> tuple[list[dict[str, Any]], list[str]]:
+    rows: list[dict[str, Any]] = []
+    missing: list[str] = []
+    for name in packages:
+        spec = TOOLS_BY_PACKAGE[name]
+        binary_paths = {tool: executable_path(tool) for tool in spec.commands}
+        package_installed = installed_deb(name)
+        all_present = all(binary_paths.values())
+        if package_installed is True:
+            status = "installed" if all_present else "incomplete"
+        elif all_present:
+            status = "available (external)"
+        elif package_installed is False:
+            status = "missing"
+            missing.append(name)
+        else:
+            status = "unknown"
+        rows.append({"package": name, "commands": list(spec.commands),
+                     "purpose": spec.purpose, "installed": package_installed,
+                     "binaries": binary_paths, "status": status})
+    return rows, missing
+
+
+def rasdaemon_service_status() -> dict[str, Any]:
+    result: dict[str, Any] = {"active": None, "enabled": None,
+                              "recording_configured": None}
+    if not executable_path("systemctl"):
+        return result
+    for key, query in (("active", "is-active"), ("enabled", "is-enabled")):
+        response = command(["systemctl", query, "rasdaemon.service"], 12)
+        if response.code is not None and not response.error:
+            result[key] = response.stdout.strip() or "unknown"
+    response = command(["systemctl", "show", "rasdaemon.service",
+                        "--property=ExecStart", "--value"], 12)
+    if response.succeeded and response.stdout.strip():
+        value = response.stdout.strip()
+        # This reflects the unit's declared ExecStart, not the live process.
+        result["recording_configured"] = bool(re.search(
+            r"(?<!\S)(?:-r|--record)(?!\S)", value))
+    return result
+
+
+def execute_admin(argv: list[str], timeout: float | None = None) -> int:
+    """Only called after explicit --apply and root/system safety checks."""
+    env = os.environ.copy()
+    env["LC_ALL"] = "C"
+    env["DEBIAN_FRONTEND"] = "noninteractive"
+    try:
+        return subprocess.run(argv, env=env, check=False, timeout=timeout).returncode
+    except (OSError, subprocess.TimeoutExpired) as ex:
+        print(f"Failed: {ex}", file=sys.stderr)
+        return 1
+
+
+def tools_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        description="Read-only Linux disk, RAID, filesystem and kernel hardware checks.",
+        prog="hwcheck tools",
+        description="Preview or install optional Ubuntu/Debian diagnostics. Read-only by default.")
+    parser.add_argument("--profile", choices=("auto", "base", "storage", "memory", "all"),
+                        default="auto", help="tool group to provision")
+    parser.add_argument("--apply", action="store_true",
+                        help="install missing apt packages (requires root)")
+    parser.add_argument("--apt-update", action="store_true",
+                        help="with --apply, refresh the apt package index first")
+    parser.add_argument("--enable-rasdaemon", action="store_true",
+                        help="also plan/perform systemctl enable --now rasdaemon.service")
+    parser.add_argument("--json", action="store_true",
+                        help="machine-readable dry-run plan (cannot combine with --apply)")
+    args = parser.parse_args(argv)
+    if args.apt_update and not args.apply:
+        parser.error("--apt-update requires --apply")
+    if args.apply and args.json:
+        parser.error("--json is available for previews only")
+
+    selected, discovery_issues = selected_packages(args.profile, args.enable_rasdaemon)
+    inventory, missing = tool_inventory(selected)
+    apt_cmd = (["apt-get", "-y", "--no-remove", "install", "--no-install-recommends"]
+               + missing if missing else [])
+    service = rasdaemon_service_status() if "rasdaemon" in selected else None
+    plan = {"schema": 1, "version": VERSION, "profile": args.profile,
+            "distribution": os_release_id()[0], "apt_supported": apt_system_available(),
+            "tools": inventory, "discovery_warnings": discovery_issues,
+            "packages_to_install": missing, "apt_command": apt_cmd,
+            "rasdaemon": service, "enable_rasdaemon": args.enable_rasdaemon,
+            "apply": args.apply}
+    if args.json:
+        print(json.dumps(plan, indent=2, sort_keys=True))
+        return 0
+    print(f"hwcheck {VERSION} tools | profile={args.profile} | "
+          f"{'APPLY' if args.apply else 'PREVIEW (no changes)'}")
+    for entry in inventory:
+        print(f"  {entry['status']:20} {entry['package']:17} "
+              f"{','.join(entry['commands'])}  {entry['purpose']}")
+    for problem in discovery_issues:
+        print(f"  discovery note: {problem}")
+    if missing:
+        print("\nInstall plan: " + shlex.join(apt_cmd))
+        if not args.apt_update:
+            print("  (apt package index is not refreshed; use --apt-update if needed)")
+    else:
+        print("\nNo packages need installation.")
+    if any(row["status"] in ("incomplete", "unknown") for row in inventory):
+        print("  Some package/tool states require manual investigation; they are not reinstalled.")
+    if service is not None:
+        print("rasdaemon: active={active}, enabled={enabled}, "
+              "record flag in unit={recording_configured}".format(**service))
+        if service["recording_configured"] is False:
+            print("  NOTICE: --record is not confirmed in systemd ExecStart; "
+                  "event database may not be persisted.")
+        if not args.enable_rasdaemon and service["active"] != "active":
+            print("  To explicitly start and enable collection, add --enable-rasdaemon "
+                  "to --apply.")
+    if args.enable_rasdaemon:
+        print("Service plan: systemctl enable --now rasdaemon.service")
+    if not args.apply:
+        print("\nPreview only. To execute on Ubuntu: sudo hwcheck tools "
+              f"--profile {args.profile} --apply" +
+              (" --enable-rasdaemon" if args.enable_rasdaemon else ""))
+        return 0
+    if not apt_system_available():
+        print("Refusing --apply: requires Ubuntu/Debian with apt-get and dpkg-query.",
+              file=sys.stderr)
+        return 2
+    if os.geteuid() != 0:
+        print("Refusing --apply: run with sudo/root; hwcheck never elevates itself.",
+              file=sys.stderr)
+        return 2
+    if args.apt_update:
+        print("\nUpdating apt metadata...", flush=True)
+        if execute_admin(["apt-get", "update"]) != 0:
+            return 1
+    if missing:
+        print("\nInstalling missing diagnostic packages...", flush=True)
+        if execute_admin(apt_cmd) != 0:
+            return 1
+        # A successful apt invocation isn't sufficient if tools remain missing.
+        inventory, _ = tool_inventory(selected)
+        broken = [row["package"] for row in inventory if row["status"] == "missing"]
+        if broken:
+            print("Packages still unavailable: " + ", ".join(broken), file=sys.stderr)
+            return 1
+    if args.enable_rasdaemon:
+        if not executable_path("systemctl"):
+            print("Cannot configure rasdaemon: systemctl unavailable.", file=sys.stderr)
+            return 1
+        print("\nEnabling and starting rasdaemon...", flush=True)
+        if execute_admin(["systemctl", "enable", "--now", "rasdaemon.service"], 40) != 0:
+            return 1
+        service = rasdaemon_service_status()
+        print("rasdaemon: active={active}, enabled={enabled}, "
+              "record flag in unit={recording_configured}".format(**service))
+        if service["active"] != "active":
+            print("rasdaemon did not become active.", file=sys.stderr)
+            return 1
+        if service["recording_configured"] is not True:
+            print("NOTE: Persistent --record mode not verified. Check `systemctl cat "
+                  "rasdaemon` before relying on ras-mc-ctl historical events.",
+                  file=sys.stderr)
+    print("\nProvisioning completed. Run `sudo hwcheck --verbose` for a fresh snapshot.")
+    return 0
+
+
+def available_memory_mib() -> int | None:
+    content = get_text(Path("/proc/meminfo")) or ""
+    match = re.search(r"^MemAvailable:\s+(\d+)\s+kB\s*$", content, re.M)
+    return int(match.group(1)) // 1024 if match else None
+
+
+def choose_memtester_mib(available_mib: int, fraction: float, cap_mib: int,
+                         explicit_mib: int | None = None) -> int:
+    if explicit_mib is not None:
+        return explicit_mib
+    return min(cap_mib, int(available_mib * fraction))
+
+
+def memtest_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="hwcheck memtest",
+        description="Preview or run a bounded ONLINE userspace memory test. Never runs in a scan.")
+    parser.add_argument("--hours", type=positive_float, default=8.0,
+                        help="maximum test duration (hours)")
+    parser.add_argument("--fraction", type=float, default=0.25,
+                        help="fraction of MemAvailable to allocate (auto size)")
+    parser.add_argument("--max-mib", type=positive_int, default=8192,
+                        help="cap for auto allocation in MiB")
+    parser.add_argument("--mib", type=positive_int,
+                        help="explicit allocation in MiB (otherwise auto)")
+    parser.add_argument("--run", action="store_true",
+                        help="actually execute memtester (requires root)")
+    args = parser.parse_args(argv)
+    if not 0 < args.fraction <= 0.5:
+        parser.error("--fraction must be > 0 and <= 0.5")
+    if args.hours > 168:
+        parser.error("--hours must be <= 168")
+    available = available_memory_mib()
+    if available is None:
+        print("Cannot read MemAvailable from /proc/meminfo", file=sys.stderr)
+        return 2
+    mib = choose_memtester_mib(available, args.fraction, args.max_mib, args.mib)
+    if mib < 512:
+        print("Refusing: less than 512 MiB could be safely allocated.", file=sys.stderr)
+        return 2
+    if mib > available // 2:
+        print(f"Refusing: requested {mib} MiB exceeds half of available "
+              f"memory ({available} MiB).", file=sys.stderr)
+        return 2
+    cmd = ["timeout", "--signal=INT", "--kill-after=30s", f"{args.hours:g}h",
+           "memtester", f"{mib}M"]
+    print(f"Online memory test: {mib} MiB of {available} MiB available, "
+          f"for up to {args.hours:g} hour(s).")
+    print("Command: " + shlex.join(cmd))
+    print("Note: does not cover RAM reserved by Linux; run in tmux and capture with tee.")
+    if not args.run:
+        print("Preview only. Install with `sudo hwcheck tools --profile memory --apply` "
+              "and add --run to execute.")
+        return 0
+    if os.geteuid() != 0:
+        print("Run with sudo/root so memtester can lock the tested pages.", file=sys.stderr)
+        return 2
+    for executable in ("memtester", "timeout"):
+        if not executable_path(executable):
+            print(f"Missing {executable}. Use `hwcheck tools --profile memory`.",
+                  file=sys.stderr)
+            return 2
+    print("Starting. Ctrl-C cancels; SSH sessions should use tmux.", flush=True)
+    try:
+        outcome = subprocess.run(cmd, check=False).returncode
+    except KeyboardInterrupt:
+        print("Memory test interrupted.", file=sys.stderr)
+        return 130
+    except OSError as ex:
+        print(f"Memory test could not start: {ex}", file=sys.stderr)
+        return 2
+    if outcome == 124:
+        print("Duration reached. Examine the full output for error lines; "
+              "a time limit alone is not a verified pass.")
+    elif outcome == 0:
+        print("memtester completed without reporting an error.")
+    else:
+        print(f"memtester/timeout exited {outcome}; inspect output for failures.",
+              file=sys.stderr)
+    return outcome
+
+
+def main(argv: list[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv and argv[0] in ("tools", "provision"):
+        return tools_main(argv[1:])
+    if argv and argv[0] == "memtest":
+        return memtest_main(argv[1:])
+    parser = argparse.ArgumentParser(
+        description="Read-only Linux hardware checks; additional subcommands: tools/provision, memtest.",
+        epilog="For installation and memory testing: hwcheck tools --help; hwcheck memtest --help",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument("--only", metavar="SECTIONS",
                         help="comma-separated selection: " + ",".join(SECTIONS))

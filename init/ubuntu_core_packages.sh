@@ -3318,3 +3318,33 @@ install_vocalinux(){
     #  https://vocalinux.com/#install
     curl -fsSL raw.githubusercontent.com/jatinkrmalik/vocalinux/main/install.sh -o /tmp/vl.sh && bash /tmp/vl.sh
 }
+
+glab_cli(){
+
+    # 24.04
+    sudo apt update
+    sudo apt install glab
+
+    # 22.04
+    sudo apt install -y curl jq
+
+    url=$(curl -fsSL \
+        'https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/releases/permalink/latest' \
+        | jq -r --arg arch "$(dpkg --print-architecture)" \
+        '.assets.links[] | select(.name | endswith("_linux_" + $arch + ".deb")) | .url')
+    echo "url = $url"
+
+    curl -fL "$url" -o /tmp/glab.deb &&
+        sudo apt install /tmp/glab.deb
+
+    git_token_for https://gitlab.kitware.com | \
+        glab auth login \
+            --hostname gitlab.kitware.com \
+            --git-protocol ssh \
+            --stdin
+
+    glab auth login \
+        --hostname gitlab.kitware.com \
+        --git-protocol ssh
+
+}
