@@ -82,7 +82,7 @@ upgrade_rocketpool_cli()
     ## --- Download Latest
 
     VERSION="latest"
-    VERSION="v1.25.0"
+    VERSION="v1.25.2"
     BASE_URL="https://github.com/rocket-pool/smartnode/releases/download/${VERSION}"
 
     curl -fL "${BASE_URL}/rocketpool-cli-linux-${ARCH}" -o ./rocketpool
