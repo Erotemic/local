@@ -237,11 +237,14 @@
         openssh_pilot_hybrid_args: [-o, KexAlgorithms=mlkem768x25519-sha256, -o, HostKeyAlgorithms=ssh-mldsa44-ed25519, -o, PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519]
         openssh_pilot_destination: '{{ ansible_facts.user_id }}@127.0.0.1'
 
+    # OpenSSH 10.6 emits "signing using ..." at DEBUG3, not DEBUG2.
+    # Request that verbosity because the assertion below requires evidence
+    # of the actual signature algorithm, in addition to a successful login.
     - name: Prove real hybrid host and user authentication and remote command execution
       environment:
         LC_ALL: C
       ansible.builtin.command:
-        argv: '{{ [openssh_prefix ~ "/bin/ssh", "-vv"] + openssh_pilot_common_args + openssh_pilot_hybrid_args + ["-i", openssh_pilot_client_dir.path ~ "/mldsa44-ed25519", openssh_pilot_destination, "id -un"] }}'
+        argv: '{{ [openssh_prefix ~ "/bin/ssh", "-vvv"] + openssh_pilot_common_args + openssh_pilot_hybrid_args + ["-i", openssh_pilot_client_dir.path ~ "/mldsa44-ed25519", openssh_pilot_destination, "id -un"] }}'
       register: openssh_pilot_login
       changed_when: false
       failed_when: >-
@@ -249,7 +252,8 @@
         (openssh_pilot_login.stdout | trim) != ansible_facts.user_id or
         'kex: algorithm: mlkem768x25519-sha256' not in openssh_pilot_login.stderr or
         'kex: host key algorithm: ssh-mldsa44-ed25519' not in openssh_pilot_login.stderr or
-        'signing using ssh-mldsa44-ed25519' not in openssh_pilot_login.stderr
+        'signing using ssh-mldsa44-ed25519 ' not in openssh_pilot_login.stderr or
+        'using "publickey".' not in openssh_pilot_login.stderr
 
     - name: Prove the internal SFTP subsystem works with hybrid authentication
       environment:
