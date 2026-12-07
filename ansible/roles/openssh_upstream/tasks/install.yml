@@ -18,6 +18,7 @@
       - openssh_binary_artifacts is mapping
       - not (openssh_export_binary | bool) or openssh_install_method != 'binary'
       - openssh_build_jobs | int > 0
+      - openssh_build_timeout_seconds | default(7200) | int > 0
     fail_msg: 'This recipe supports Ubuntu Jammy/Noble amd64, arm64 and armhf with an ordinary user and Ansible become access. ARM builds need real-machine validation. No system SSH replacement is supported.'
 
 # Never follow a symlink or overwrite an unknown installation. A managed
@@ -204,8 +205,11 @@
           For password-based sudo, rerun with -K and the correct password.
           For interactive PAM or a hardware token, run sudo -v in the same
           terminal, then try the playbook without -K if cached sudo is permitted.
-          Do not disable MFA or run the entire playbook as root. If the probe
-          still fails, the local sudo policy may not support cached automation.
+          If cached sudo fails on a local terminal, try native interactive sudo:
+            bash run_provision.sh -e ansible_become_flags=-H -e ansible_local_become_success_timeout=120
+          Do not pass -K in this mode. It may prompt again for later tasks.
+          This depends on sudo/PAM supporting interaction through the original
+          terminal. Do not disable MFA or run the entire playbook as root.
           No OpenSSH dependency installation or build has been started.
 
 # The apt solver is relevant only to source builds. Binary downloads must

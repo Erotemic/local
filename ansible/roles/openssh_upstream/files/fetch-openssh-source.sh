@@ -14,10 +14,11 @@ base=https://cdn.openbsd.org/pub/OpenBSD/OpenSSH
 tarball=openssh-$version.tar.gz
 work=$PWD
 fetch() {
-    # A network outage must fail with diagnostics instead of silently hanging.
-    # Each transfer is bounded; retries have their own total time budget.
-    printf 'Downloading %s\n' "$1" >&2
-    curl --connect-timeout 15 --max-time 120 --retry-max-time 180 --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --show-error --silent --location --retry 2 --output "$2" "$1"
+    # Bound connection setup and detect stalled transfers, but do not impose
+    # a deadline on a slow transfer that is still making progress. The
+    # Ansible build has its own configurable overall time budget.
+    printf 'Downloading %s (60s connect timeout; 180s stall timeout)\n' "$1" >&2
+    curl --connect-timeout 60 --speed-limit 1 --speed-time 180 --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --show-error --silent --location --retry 2 --output "$2" "$1"
 }
 printf 'Fetching %s and its detached signature from OpenBSD\n' "$tarball" >&2
 fetch "$base/portable/$tarball" "$tarball"

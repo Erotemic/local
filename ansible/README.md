@@ -48,7 +48,31 @@ try `sudo -v` in the same terminal, then run `bash run_provision.sh` without
 `-K`. This only works if the existing sudo policy permits Ansible to reuse
 that authentication. The role probes become before doing privileged work.
 A cached credential can expire during a long build; the probe does not
-bypass MFA or guarantee later privileged tasks will succeed. Do not change
+bypass MFA or guarantee later privileged tasks will succeed.
+
+If cached authentication does not work, try native interactive sudo on the
+local controller's terminal, with no `-K`:
+
+```sh
+# First isolate privilege escalation from provisioning.
+uvx --python 3.13 --from 'ansible-core>=2.18,<2.21' \
+    ansible localhost -i localhost, -c local -b \
+    -e ansible_python_interpreter=/usr/bin/python3 \
+    -e ansible_become_flags=-H \
+    -e ansible_local_become_success_timeout=120 \
+    -m ansible.builtin.command -a 'id'
+
+# If the test succeeds, use the same options for provisioning.
+bash run_provision.sh \
+    -e ansible_become_flags=-H \
+    -e ansible_local_become_success_timeout=120
+```
+
+This removes sudo's `-S` (stdin password) and `-n` (noninteractive) flags.
+Sudo can try to authenticate on the controlling terminal instead. The local
+become timeout option requires ansible-core 2.19 or later. Actual PAM support
+varies; be prepared for additional prompts during later privileged tasks.
+This is not a remote or unattended authentication solution. Do not change
 sudoers or PAM just for this playbook. Dry runs never execute the probe.
 
 The wrapper uses the built-in default
@@ -209,12 +233,16 @@ binaries. Unknown prefixes, including ones created with a different build
 record format, are rejected. Successful build directories are removed unless
 requested; failures retain the build directory (printed by Ansible) and logs.
 Ansible does not stream subprocess output while a command runs. The source
-build uses standard async polling every ten seconds with a two-hour limit;
-a poll indicates the job has not yet returned, not that it is making progress.
-The build helper writes `progress.log` and phase logs to that directory; use
-`tail -F` from another terminal on the managed machine to follow them. Source
-network transfers have explicit connection and transfer timeouts and log each
-requested URL. Ansible interruption may leave the asynchronous unprivileged
+build uses standard async polling every ten seconds with a configurable
+7200-second overall limit; a poll indicates the job has not yet returned,
+not that it is making progress. Override with, for example,
+`-e openssh_build_timeout_seconds=21600` for six hours. The build helper writes
+`progress.log` and phase logs to that directory; use `tail -F` from another
+terminal on the managed machine to follow them. Source downloads allow 60
+seconds for connection setup and abort if transfer speed stays below one
+byte per second for 180 seconds; they retry transient failures twice. There
+is no fixed per-download total duration. A slow but progressing download
+can continue within the overall Ansible build timeout. Each URL is logged. Ansible interruption may leave the asynchronous unprivileged
 build running until it finishes or times out. Inspect running processes and
 logs before starting another build; do not remove its working directory while
 it is active. Apt and root-owned publication are not asynchronous.
@@ -416,6 +444,7 @@ implement that cutover or change user identities.
 | `openssh_binary_cache_dir` | `~/.cache/local/openssh-artifacts` on target | Location of digest-addressed archives |
 | `openssh_export_binary` | `false` | Force fresh source artifact generation even if a verified prefix exists; ordinary source builds always save an archive |
 | `openssh_build_jobs` | Auto, at most 4 | Limit jobs to CPU count and roughly one per 768 MiB of RAM; at least 1 |
+| `openssh_build_timeout_seconds` | `7200` | Overall source download/build/test/staging timeout; increase for slow systems |
 | `openssh_run_full_tests` | `false` | Also run upstream `make tests` before installing; an existing prefix without recorded full test results is rejected when true |
 | `openssh_keep_build` | `false` | Keep source, staging and logs after success |
 | `openssh_release` | Pinned dictionary | Update version, checksum, signer as a reviewed unit |

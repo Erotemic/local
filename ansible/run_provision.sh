@@ -13,9 +13,19 @@ bash run_provision.sh --check --diff
 # Apply (prompt for the sudo password)
 bash run_provision.sh -K
 
-# Apply with interactive hardware-backed sudo, if cached sudo is allowed
+# Apply with interactive hardware-backed sudo (local terminal only).
+# Test this first on systems where sudo needs a token or other interaction.
+# Do not combine with -K. The timeout applies to each become operation.
+bash run_provision.sh \
+    -e ansible_become_flags=-H \
+    -e ansible_local_become_success_timeout=120
+
+# Alternatively, reuse cached sudo authentication if the policy allows it.
 sudo -v
 bash run_provision.sh
+
+# Allow more time for a very slow build or connection.
+bash run_provision.sh -K -e openssh_build_timeout_seconds=21600
 
 # Apply if sudo is passwordless
 bash run_provision.sh

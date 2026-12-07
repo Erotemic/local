@@ -37,7 +37,7 @@
       Building OpenSSH {{ openssh_release.version }} as the ordinary login user.
       Build directory: {{ openssh_build_dir.path }} (on the managed machine)
       The next command verifies the signature, configures, compiles, tests and stages.
-      Ansible polls every 10 seconds while the build runs (limit: two hours).
+      Ansible polls every 10 seconds while the build runs (limit: {{ openssh_build_timeout_seconds | default(7200) | int }} seconds).
       The poll is a heartbeat, not proof of compilation progress. For live logs:
         tail -F {{ openssh_build_dir.path }}/progress.log {{ openssh_build_dir.path }}/source.log {{ openssh_build_dir.path }}/configure.log {{ openssh_build_dir.path }}/build.log {{ openssh_build_dir.path }}/unit.log
       Logs appear as each phase begins and are retained on failure.
@@ -58,7 +58,7 @@
   # Standard Ansible async polling gives a heartbeat and an overall limit.
   # Only this unprivileged, apply-only task runs asynchronously; no apt,
   # publication or service operations are detached from the playbook.
-  async: 7200
+  async: "{{ openssh_build_timeout_seconds | default(7200) | int }}"
   poll: 10
   register: openssh_build
 
