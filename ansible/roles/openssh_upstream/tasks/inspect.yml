@@ -1,0 +1,97 @@
+---
+- name: Read installed distribution package versions
+  ansible.builtin.command:
+    argv: [dpkg-query, -W, openssh-client, openssh-server]
+  register: openssh_dpkg
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: ansible_facts.os_family == 'Debian'
+
+- name: Read available distribution package versions
+  ansible.builtin.command:
+    argv: [apt-cache, policy, openssh-client, openssh-server]
+  register: openssh_apt_policy
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: ansible_facts.os_family == 'Debian'
+
+- name: Report system and package information
+  ansible.builtin.debug:
+    msg:
+      distribution: '{{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}'
+      architecture: '{{ ansible_facts.architecture }}'
+      installed_packages: '{{ openssh_dpkg.stdout_lines | default([]) }}'
+      package_candidates: '{{ openssh_apt_policy.stdout_lines | default([]) }}'
+      requested_prefix: '{{ openssh_prefix }}'
+
+- name: Inspect client selected by current execution PATH
+  ansible.builtin.command:
+    argv: [ssh, -V]
+  register: openssh_path_version
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Report PATH-selected client
+  ansible.builtin.debug:
+    msg: '{{ openssh_path_version.stderr | default("") | trim }}'
+
+- name: Find stock and parallel executables
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: true
+    get_checksum: false
+    get_mime: false
+  loop:
+    - /usr/bin/ssh
+    - /usr/sbin/sshd
+    - '{{ openssh_prefix }}/bin/ssh'
+    - '{{ openssh_prefix }}/sbin/sshd'
+  register: openssh_executables
+
+- name: Query versions (older sshd may return nonzero and print usage)
+  ansible.builtin.command:
+    argv: ['{{ item.item }}', -V]
+  loop: '{{ openssh_executables.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+  when: item.stat.exists and item.stat.executable | default(false)
+  register: openssh_versions
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Report executable versions
+  ansible.builtin.debug:
+    msg:
+      executable: '{{ item.item.item }}'
+      version_lines: '{{ ((item.stdout_lines | default([])) + (item.stderr_lines | default([]))) | select("search", "OpenSSH_") | list }}'
+      exit_code: '{{ item.rc }}'
+  loop: '{{ openssh_versions.results }}'
+  loop_control:
+    label: '{{ item.item.item }}'
+  when: not item.skipped | default(false)
+
+- name: Query compiled client algorithms
+  ansible.builtin.command:
+    argv: ['{{ item.0.item }}', -Q, '{{ item.1 }}']
+  loop: '{{ (openssh_executables.results | selectattr("item", "search", "/bin/ssh$") | selectattr("stat.exists") | list) | product(["kex", "key", "sig"]) | list }}'
+  loop_control:
+    label: '{{ item.0.item }} {{ item.1 }}'
+  register: openssh_algorithms
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Report compiled hybrid and PQ algorithms (not live negotiation)
+  ansible.builtin.debug:
+    msg:
+      executable: '{{ item.item.0.item }}'
+      query: '{{ item.item.1 }}'
+      algorithms: '{{ (item.stdout_lines | default([])) | select("search", "mlkem|sntrup|mldsa|slhdsa") | list }}'
+      query_exit_code: '{{ item.rc }}'
+  loop: '{{ openssh_algorithms.results }}'
+  loop_control:
+    label: '{{ item.item.0.item }} {{ item.item.1 }}'

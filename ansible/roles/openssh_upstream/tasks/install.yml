@@ -1,0 +1,50 @@
+---
+- name: Require a supported build platform and an ordinary login account
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == 'Ubuntu'
+      - ansible_facts.distribution_version in ['22.04', '24.04']
+      - ansible_facts.user_id != 'root'
+      - openssh_release.version is match('^[0-9]+[.][0-9]+p[0-9]+$')
+      - openssh_release.sha256 is match('^[a-f0-9]{64}$')
+      - openssh_release.signer is match('^[A-F0-9]{40}$')
+      - openssh_prefix == '/opt/openssh/' ~ openssh_release.version
+      - openssh_build_jobs | int > 0
+    fail_msg: 'This source-build recipe currently supports Ubuntu Jammy and Noble using an ordinary user with Ansible become access. No system SSH replacement is supported.'
+
+- name: Check installation parent
+  ansible.builtin.stat:
+    path: /opt/openssh
+    follow: false
+  register: openssh_parent
+
+- name: Refuse an unmanaged or unsafe installation parent
+  ansible.builtin.assert:
+    that:
+      - openssh_parent.stat.isdir | default(false)
+      - not openssh_parent.stat.islnk | default(false)
+      - openssh_parent.stat.uid == 0
+      - openssh_parent.stat.mode == '0755'
+  when: openssh_parent.stat.exists
+
+- name: Check requested prefix
+  ansible.builtin.stat:
+    path: '{{ openssh_prefix }}'
+    follow: false
+  register: openssh_existing
+
+- name: Refuse an unsafe existing prefix
+  ansible.builtin.assert:
+    that:
+      - openssh_existing.stat.isdir | default(false)
+      - not openssh_existing.stat.islnk | default(false)
+      - openssh_existing.stat.uid == 0
+      - openssh_existing.stat.mode == '0755'
+  when: openssh_existing.stat.exists
+
+- name: Build only when the requested prefix is absent
+  ansible.builtin.include_tasks: build.yml
+  when: not openssh_existing.stat.exists
+
+- name: Validate the installed build record and executables
+  ansible.builtin.import_tasks: verify.yml

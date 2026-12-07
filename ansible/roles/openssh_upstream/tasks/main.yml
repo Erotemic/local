@@ -1,0 +1,12 @@
+---
+- name: Inspect current SSH installations
+  ansible.builtin.import_tasks: inspect.yml
+
+- name: Explain installation behavior in check mode
+  ansible.builtin.debug:
+    msg: 'Check mode is inspection only; no downloads, dependency changes, builds or installation will be attempted.'
+  when: openssh_install | bool and ansible_check_mode
+
+- name: Install explicitly requested upstream version
+  ansible.builtin.include_tasks: install.yml
+  when: openssh_install | bool and not ansible_check_mode

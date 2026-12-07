@@ -1,0 +1,9 @@
+---
+# Read-only by default. Set openssh_install=true to install the pinned release.
+- name: Inspect or provision upstream OpenSSH alongside system SSH
+  hosts: all
+  gather_facts: true
+  serial: 1
+  any_errors_fatal: true
+  roles:
+    - role: openssh_upstream

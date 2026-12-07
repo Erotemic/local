@@ -1,0 +1,7 @@
+# Keep private inventory and runtime output outside the public checkout.
+*.retry
+*.log
+__pycache__/
+.venv/
+inventory.local.yml
+vars.local.yml
