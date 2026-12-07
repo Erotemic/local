@@ -57,6 +57,7 @@ files in `roles/openssh_upstream/` in order:
 | `files/build-openssh.sh`, `files/fetch-openssh-source.sh` | Internal source authentication, build and staging recipes |
 | `openssh_release_pin.sh` | Prepare a new release pin for manual review |
 | `tasks/verify.yml` | Read build record, check permissions, version and compiled capabilities |
+| `tasks/current.yml` | Select the verified version with a stable root-owned symlink |
 
 A few standard Ansible concepts used here:
 
@@ -94,10 +95,12 @@ The first role, `openssh_upstream`, is intended for Ubuntu 22.04 LTS and 24.04
 LTS. It reports stock package versions/candidates, the PATH-selected client,
 stock and pinned executable versions, and compiled hybrid/PQ algorithms. It
 can also install a pinned, signed portable OpenSSH release in
-`/opt/openssh/<artifact-id>`. It never switches the default client or daemon.
+`/opt/openssh/<artifact-id>`. After successful installation/verification, it
+selects the release via `/opt/openssh/current`. It does not edit PATH or
+switch the running SSH daemon.
 
 The playbook defaults to read-only inspection. Run it as an ordinary user;
-only the apt and publication tasks use become. Ansible needs Python on the
+only system-level apt, publication and stable-link tasks use become. Ansible needs Python on the
 managed host (Ubuntu's system Python is suitable). No Ansible agent is needed.
 
 From the root of this repository, using `uv` on the controller:
@@ -394,10 +397,36 @@ package once it provides the needed capabilities. This is a pilot, not a
 replacement package repository. Source builds are reproducible in procedure,
 not claimed to be bit-for-bit reproducible across distribution versions.
 
-For rollback at this stage, stop using the explicit versioned executable;
-stock `/usr/bin/ssh` and the existing port-22 service remain available. Remove
-a versioned prefix only after confirming no process or configuration uses it;
-there is deliberately no automatic removal or daemon switch.
+### Stable client path
+
+Every successful installation run, including reuse of an existing verified
+prefix, manages `/opt/openssh/current` as a root-owned symbolic link. No link
+is changed until the requested installed tree has passed verification.
+Inspection-only runs never change it; `--check --diff` reports the intended
+selection without sudo. An unexpected file, directory, or unmanaged link at
+that path is rejected rather than overwritten. Older versioned installations
+are retained. There is no automatic downgrade prevention: the reviewed
+release pin is the desired version, not a minimum version.
+
+To use the provisioned client on any machine, put this in your own shell
+initialization (the provisioning role does not edit it):
+
+```bash
+if [[ -x /opt/openssh/current/bin/ssh ]]; then
+    export PATH="/opt/openssh/current/bin:$PATH"
+fi
+```
+
+Use `/opt/openssh/current/bin/ssh-keygen` for version-independent explicit
+invocations. The stock client remains at `/usr/bin/ssh`. Already-running SSH
+agents, existing sessions, GUI programs with a different PATH and the port-22
+service are not changed by selecting a client version. To roll back to an
+older supported release, restore its reviewed release pin and run provisioning
+again; the old installed tree must still pass verification. For immediate
+access to the distribution client, invoke `/usr/bin/ssh` directly or remove
+the PATH preference. Remove a versioned prefix only after confirming no
+process or configuration uses it; there is no automatic deletion or daemon
+switch.
 
 ## Private repository integration
 
@@ -430,3 +459,84 @@ available for a real playbook run. Run the syntax-check and read-only commands
 first, then validate on one disposable or locally accessible Jammy/Noble
 machine before broad rollout. The actual signed source is fetched and verified
 at installation time.
+
+## Temporary server integration test (opt-in)
+
+Software provisioning and client selection alone do not upgrade the running
+SSH server. The public role intentionally leaves `ssh.service`, `ssh.socket`,
+`/etc/ssh` and all real authorization files alone. A separate optional pilot
+exercises the newly installed daemon before we consider taking over port 22.
+
+After the base OS is healthy, run these commands on the target as its regular
+user. The same recipe works on Ubuntu 22.04 or 24.04 and selects the correct
+userland architecture automatically.
+
+```sh
+cd ~/local/ansible
+bash run_provision.sh --check --diff -e openssh_server_pilot=true
+bash run_provision.sh -K -e openssh_server_pilot=true
+```
+
+The dry run explains the experiment; it does not generate keys, request sudo
+unless `-K` was passed, start a daemon, or run authentication tests. The apply
+run first provisions/verifies the pinned version, then starts a native
+transient systemd service with an independent host key and authorization file
+under `/run/local-openssh-pilot`. It binds **only** to `127.0.0.1:2222`. Both
+client and daemon use the exact verified versioned prefix. Ubuntu's PAM stack
+is used; password, keyboard-interactive and other alternative login mechanisms
+are disabled in this isolated config. The tests use two disposable keys, not
+your identity. They check real command execution, SFTP, hybrid negotiation and
+rejection of each classical-only asymmetric layer. Both disposable user keys
+are authorized during the negative user test, so the result is meaningful.
+
+The service is stopped and its state removed after the test (also on test
+failure). Systemd enforces a two-hour maximum lifetime even if the controller
+is lost; the unit is not enabled at boot. Inspect its journal after a test:
+
+```sh
+sudo journalctl -u local-openssh-pilot.service --no-pager -n 80
+```
+
+### Optional cross-machine test with an existing hybrid identity
+
+Copy a **single public key only** to a file on the managed host through an
+existing trusted connection. Supply the path on that host:
+
+```sh
+cd ~/local/ansible
+bash run_provision.sh -K -e openssh_server_pilot=true \
+    -e "openssh_pilot_public_key=$HOME/pilot-user.pub"
+```
+
+After the automated tests pass, the temporary daemon remains running for the
+rest of its two-hour lifetime, authorizing only the supplied public key. The
+disposable client private keys and their authorizations have been removed.
+Fetch the pilot public host key (`/run/local-openssh-pilot/host_key.pub`) via
+an existing authenticated SSH connection, not an unauthenticated scan. Use a
+local SSH forwarding tunnel to reach the loopback listener. Pin that public
+host key under the forwarded endpoint in a separate known-hosts file and use
+the actual hybrid private key on the client only. See ordinary OpenSSH
+`-L`, `UserKnownHostsFile`, `StrictHostKeyChecking`, `IdentitiesOnly`,
+`IdentityAgent`, and `ControlPath` options. Do not copy a personal private key
+onto the test server. Stop the pilot when done:
+
+```sh
+sudo systemctl stop local-openssh-pilot.service
+```
+
+A running previous pilot, occupied port, or leftover state is an error, not
+an invitation to kill or overwrite another service. Inspect it manually. If
+the unit is stopped and the directory is a leftover from an interrupted pilot,
+review `/run/local-openssh-pilot` before removing it. A reboot clears `/run`.
+
+### Scope of the evidence
+
+Read `tasks/pilot.yml`, `tasks/pilot_run.yml`, and
+`templates/pilot_sshd_config.j2` in `roles/openssh_upstream/`. This is a
+strict **test configuration**, not a replacement for the production SSH
+configuration. It does not establish compatibility with custom Match blocks,
+CA rules, PAM MFA policies, forwarding rules, existing host keys, or Ubuntu's
+socket activation. Actual cross-machine authentication and production policy
+must be verified separately. Do not make port 22 point to this test service.
+The subsequent production transition should preserve ordinary `ssh host`
+usage, validate the actual host policy, and use a recoverable cutover.

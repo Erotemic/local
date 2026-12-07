@@ -1,0 +1,24 @@
+---
+# A local integration test of the actual installed daemon and client. The
+# normal provisioning path does not start a daemon. Never touch stock SSH.
+- name: Explain the isolated hybrid server experiment
+  ansible.builtin.debug:
+    msg: |-
+      {% if ansible_check_mode %}DRY RUN: would run{% else %}Running{% endif %} the temporary OpenSSH server pilot.
+      Binary: {{ openssh_prefix }}/sbin/sshd
+      Listener: 127.0.0.1:2222 (not reachable directly from the network).
+      Test account: {{ ansible_facts.user_id }}; use Ubuntu PAM with public-key authentication only.
+      Generate disposable test credentials and an independent hybrid host key.
+      Require ML-KEM + X25519 and ML-DSA-44 + Ed25519 for both host and user authentication.
+      Test successful login and SFTP, and rejection of classical-only KEX, host and user authentication.
+      {% if openssh_pilot_public_key | default('') | length > 0 %}
+      On success leave the test server running for up to two hours, authorizing only the supplied public key.
+      {% else %}
+      Stop the server and remove its temporary keys after the tests.
+      {% endif %}
+      No changes to /etc/ssh, stock SSH services, real authorized_keys or IPFS.
+      This does NOT test the production daemon configuration or switch port 22.
+
+- name: Execute the server pilot (never in check mode)
+  ansible.builtin.include_tasks: pilot_run.yml
+  when: not ansible_check_mode

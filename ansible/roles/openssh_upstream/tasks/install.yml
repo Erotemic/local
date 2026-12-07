@@ -39,6 +39,26 @@
     fail_msg: '/opt/openssh exists but is not a root-owned, mode-0755 directory. Inspect it manually.'
   when: openssh_parent.stat.exists
 
+# Reserve one stable client path. Inspect before doing expensive work; a
+# regular file, directory or unexpected link at this location is not ours
+# to replace. Old managed version directories are never deleted.
+- name: Inspect the stable OpenSSH selection before provisioning
+  ansible.builtin.stat:
+    path: /opt/openssh/current
+    follow: false
+    get_checksum: false
+  register: openssh_current_stat
+
+- name: Refuse to replace an unexpected current path
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - openssh_current_stat.stat.islnk | default(false)
+      - openssh_current_stat.stat.uid | default(-1) == 0
+      - openssh_current_stat.stat.lnk_source | default('') is match('^/opt/openssh/[0-9]+[.][0-9]+p[0-9]+(-ubuntu(22[.]04|24[.]04)-(amd64|arm64|armhf))?$')
+    fail_msg: '/opt/openssh/current exists but is not a root-owned link to a versioned OpenSSH installation. Inspect it manually; nothing will replace it.'
+  when: openssh_current_stat.stat.exists
+
 - name: Check requested prefix
   ansible.builtin.stat:
     path: '{{ openssh_prefix }}'
@@ -141,7 +161,8 @@
       {% if ansible_check_mode %}Would{% else %}Will{% endif %} check/install build dependencies, verify source, compile, test, stage and export a reusable archive.
       {% if openssh_existing.stat.exists %}Existing installation is preserved (export only).{% else %}Publish to {{ openssh_prefix }}.{% endif %}
       {% endif %}
-      No SSH service activation, no key generation and no default-client switch.
+      After verification, select {{ openssh_prefix }} via /opt/openssh/current.
+      No SSH service activation, key generation or shell configuration changes.
 
 # Explicit export may build on a machine that is already provisioned. Verify
 # its installed prefix first, and never overwrite it or export its contents.
@@ -192,6 +213,12 @@
   ansible.builtin.include_tasks: verify.yml
   when: openssh_selected_method == 'reuse' or not ansible_check_mode
 
+# Only reached in apply mode after the installed tree passed verify.yml.
+# In check mode this reports the intended selection, even if the new tree
+# has not been built yet. It never requires sudo for a dry run.
+- name: Select the verified OpenSSH installation for client use
+  ansible.builtin.include_tasks: current.yml
+
 - name: Explain remaining limits of a dry-run plan
   ansible.builtin.debug:
     msg: |-
@@ -200,3 +227,9 @@
       No installation or network authentication was performed.
       Apply with: bash run_provision.sh -K (omit -K for passwordless sudo).
   when: ansible_check_mode and openssh_selected_method != 'reuse'
+
+# The server pilot is an explicit, temporary experiment, not the desired
+# production SSH service. Only enter it after provisioning/verification.
+- name: Optionally test the new SSH server without replacing port 22
+  ansible.builtin.include_tasks: pilot.yml
+  when: openssh_server_pilot | default(false) | bool

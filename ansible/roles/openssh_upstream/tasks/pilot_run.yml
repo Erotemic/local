@@ -1,0 +1,363 @@
+---
+# The preceding install tasks verified the exact root-owned prefix, including
+# its sshd-auth and sshd-session helpers. Use that prefix, not a mutable PATH
+# or current link, throughout this experiment.
+- name: Require a regular non-root test account
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - ansible_facts.user_id is match('^[a-zA-Z_][a-zA-Z0-9_-]*$')
+      - ansible_facts.user_id != 'root'
+      - ansible_facts.service_mgr == 'systemd'
+    fail_msg: 'Run the pilot as your normal login account on Ubuntu with systemd.'
+
+- name: Inspect the test listener before doing anything privileged
+  ansible.builtin.command:
+    argv: [ss, -H, -ltn, 'sport = :2222']
+  register: openssh_pilot_listeners
+  changed_when: false
+
+- name: Check whether the temporary test directory already exists
+  ansible.builtin.stat:
+    path: /run/local-openssh-pilot
+    follow: false
+  register: openssh_pilot_state
+
+- name: Check the temporary systemd unit name is available
+  ansible.builtin.command:
+    argv: [systemctl, show, '--property=LoadState', --value, local-openssh-pilot.service]
+  register: openssh_pilot_unit
+  environment:
+    LC_ALL: C
+  changed_when: false
+  failed_when: false
+
+- name: Refuse to disturb an existing test or listener
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - openssh_pilot_listeners.stdout | trim == ''
+      - not openssh_pilot_state.stat.exists
+      - openssh_pilot_unit.stdout | trim == 'not-found'
+    fail_msg: >-
+      The pilot port, directory or unit is already in use. No existing server
+      was changed. Inspect systemctl status local-openssh-pilot.service and
+      ss -ltn; stop a previous pilot explicitly before retrying.
+
+# An optional public key is read on the managed machine. Never read or copy
+# a personal private key. A single bare hybrid public key is accepted, with
+# no authorized_keys options, extra lines or arbitrary server directives.
+- name: Require the optional public key path to name a public key file
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - openssh_pilot_public_key is string
+      - openssh_pilot_public_key is match('^/[^\r\n]+[.]pub$')
+    fail_msg: 'Use an absolute path ending in .pub on the managed machine.'
+  when: openssh_pilot_public_key | default('') | length > 0
+
+- name: Check the optional public key is a small regular file
+  ansible.builtin.stat:
+    path: '{{ openssh_pilot_public_key }}'
+    follow: false
+    get_checksum: false
+  register: openssh_pilot_extra_stat
+  when: openssh_pilot_public_key | default('') | length > 0
+
+- name: Refuse an unexpected public key input file
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - openssh_pilot_extra_stat.stat.isreg | default(false)
+      - openssh_pilot_extra_stat.stat.size | default(0) > 0
+      - openssh_pilot_extra_stat.stat.size | default(0) <= 16384
+    fail_msg: 'Expected a small regular public key file, not a symlink or private key.'
+  when: openssh_pilot_public_key | default('') | length > 0
+
+- name: Read the optional real public key for a later cross-machine test
+  ansible.builtin.slurp:
+    src: '{{ openssh_pilot_public_key }}'
+  register: openssh_pilot_extra_key
+  no_log: true
+  when: openssh_pilot_public_key | default('') | length > 0
+
+- name: Validate the optional public key line
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - (openssh_pilot_extra_key.content | b64decode | trim) is match('^ssh-mldsa44-ed25519 [A-Za-z0-9+/]+={0,2}( [^\r\n]*)?$')
+      - (openssh_pilot_extra_key.content | b64decode | trim).splitlines() | length == 1
+    fail_msg: 'Supply a single bare ssh-mldsa44-ed25519 .pub file on the managed machine, not a private key or authorized_keys list.'
+  when: openssh_pilot_public_key | default('') | length > 0
+
+- name: Check that the optional public key parses with the new keygen
+  ansible.builtin.command:
+    argv: ['{{ openssh_prefix }}/bin/ssh-keygen', -lf, '{{ openssh_pilot_public_key }}']
+  changed_when: false
+  when: openssh_pilot_public_key | default('') | length > 0
+
+- name: Initialize pilot cleanup state
+  ansible.builtin.set_fact:
+    openssh_pilot_keep: false
+
+# The server directory is exclusively claimed as root, and lives in /run.
+# The ordinary user can read the authorized public keys and host public key,
+# but cannot modify the root-owned configuration or host private key.
+- name: Exercise the installed OpenSSH server and clean up on failure
+  block:
+    - name: Claim an exclusive temporary server directory
+      become: true
+      ansible.builtin.command:
+        argv: [mkdir, -m, '0755', /run/local-openssh-pilot]
+      register: openssh_pilot_claim
+      changed_when: true
+
+    - name: Create a private directory for disposable client keys
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: openssh-pilot-client-
+      register: openssh_pilot_client_dir
+
+    - name: Generate disposable hybrid and classical client keys
+      ansible.builtin.command:
+        argv: ['{{ openssh_prefix }}/bin/ssh-keygen', -q, -t, '{{ item }}', -N, '', -f, '{{ openssh_pilot_client_dir.path }}/{{ item }}']
+      loop: [mldsa44-ed25519, ed25519]
+      changed_when: true
+
+    - name: Read the two disposable public keys
+      ansible.builtin.slurp:
+        src: '{{ openssh_pilot_client_dir.path }}/{{ item }}.pub'
+      loop: [mldsa44-ed25519, ed25519]
+      register: openssh_pilot_keys
+
+    # Both keys are authorized in the isolated file, so rejecting Ed25519
+    # actually tests algorithm policy instead of a missing authorization.
+    - name: Authorize both test keys in the isolated server configuration
+      become: true
+      ansible.builtin.copy:
+        dest: /run/local-openssh-pilot/authorized_keys
+        content: "{{ (openssh_pilot_keys.results[0].content | b64decode | trim) ~ '\n' ~ (openssh_pilot_keys.results[1].content | b64decode | trim) ~ '\n' }}"
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Generate an independent temporary hybrid server host key
+      become: true
+      ansible.builtin.command:
+        argv: ['{{ openssh_prefix }}/bin/ssh-keygen', -q, -t, mldsa44-ed25519, -N, '', -f, /run/local-openssh-pilot/host_key]
+      changed_when: true
+
+    - name: Read the locally generated public host key (not a network scan)
+      ansible.builtin.slurp:
+        src: /run/local-openssh-pilot/host_key.pub
+      register: openssh_pilot_host_key
+
+    - name: Establish trust in the temporary server via its local public key
+      ansible.builtin.copy:
+        dest: '{{ openssh_pilot_client_dir.path }}/known_hosts'
+        content: "{{ '[127.0.0.1]:2222 ' ~ (openssh_pilot_host_key.content | b64decode | trim) ~ '\n' }}"
+        mode: '0600'
+
+    - name: Write an isolated hybrid-only server configuration
+      become: true
+      ansible.builtin.template:
+        src: pilot_sshd_config.j2
+        dest: /run/local-openssh-pilot/sshd_config
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Validate the real daemon configuration before starting it
+      become: true
+      ansible.builtin.command:
+        argv: ['{{ openssh_prefix }}/sbin/sshd', -t, -f, /run/local-openssh-pilot/sshd_config]
+      changed_when: false
+
+    # Type=exec does not require Ubuntu's downstream systemd notification
+    # patches. The runtime limit/temporary directory are managed by systemd,
+    # independent of Ansible or the controlling SSH session. No boot unit.
+    - name: Start a transient loopback-only server with a two-hour lifetime
+      become: true
+      ansible.builtin.command:
+        argv:
+          - systemd-run
+          - --collect
+          - --unit=local-openssh-pilot.service
+          - --property=Type=exec
+          - --property=RuntimeMaxSec=2h
+          - --property=RuntimeDirectory=local-openssh-pilot
+          - --property=RuntimeDirectoryMode=0755
+          - '{{ openssh_prefix }}/sbin/sshd'
+          - -D
+          - -e
+          - -f
+          - /run/local-openssh-pilot/sshd_config
+      register: openssh_pilot_started
+      changed_when: true
+
+    - name: Wait for the test listener to accept connections
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 2222
+        timeout: 15
+
+    # Common arguments isolate the probes from personal SSH config, existing
+    # agents, password prompts, multiplexing and alternate identity files.
+    - name: Assemble strict client options for the integration tests
+      ansible.builtin.set_fact:
+        openssh_pilot_common_args:
+          - -F
+          - /dev/null
+          - -o
+          - Port=2222
+          - -o
+          - BatchMode=yes
+          - -o
+          - ConnectTimeout=5
+          - -o
+          - ControlMaster=no
+          - -o
+          - ControlPath=none
+          - -o
+          - StrictHostKeyChecking=yes
+          - -o
+          - 'UserKnownHostsFile={{ openssh_pilot_client_dir.path }}/known_hosts'
+          - -o
+          - GlobalKnownHostsFile=/dev/null
+          - -o
+          - IdentitiesOnly=yes
+          - -o
+          - IdentityAgent=none
+          - -o
+          - PreferredAuthentications=publickey
+          - -o
+          - PasswordAuthentication=no
+          - -o
+          - KbdInteractiveAuthentication=no
+        openssh_pilot_hybrid_args: [-o, KexAlgorithms=mlkem768x25519-sha256, -o, HostKeyAlgorithms=ssh-mldsa44-ed25519, -o, PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519]
+        openssh_pilot_destination: '{{ ansible_facts.user_id }}@127.0.0.1'
+
+    - name: Prove real hybrid host and user authentication and remote command execution
+      environment:
+        LC_ALL: C
+      ansible.builtin.command:
+        argv: '{{ [openssh_prefix ~ "/bin/ssh", "-vv"] + openssh_pilot_common_args + openssh_pilot_hybrid_args + ["-i", openssh_pilot_client_dir.path ~ "/mldsa44-ed25519", openssh_pilot_destination, "id -un"] }}'
+      register: openssh_pilot_login
+      changed_when: false
+      failed_when: >-
+        openssh_pilot_login.rc != 0 or
+        (openssh_pilot_login.stdout | trim) != ansible_facts.user_id or
+        'kex: algorithm: mlkem768x25519-sha256' not in openssh_pilot_login.stderr or
+        'kex: host key algorithm: ssh-mldsa44-ed25519' not in openssh_pilot_login.stderr or
+        'signing using ssh-mldsa44-ed25519' not in openssh_pilot_login.stderr
+
+    - name: Prove the internal SFTP subsystem works with hybrid authentication
+      environment:
+        LC_ALL: C
+      ansible.builtin.command:
+        argv: '{{ [openssh_prefix ~ "/bin/sftp", "-S", openssh_prefix ~ "/bin/ssh", "-b", "-"] + openssh_pilot_common_args + openssh_pilot_hybrid_args + ["-i", openssh_pilot_client_dir.path ~ "/mldsa44-ed25519", openssh_pilot_destination] }}'
+        stdin: "pwd\nquit\n"
+      register: openssh_pilot_sftp
+      changed_when: false
+      failed_when: openssh_pilot_sftp.rc != 0 or 'Remote working directory:' not in openssh_pilot_sftp.stdout
+
+    # Each negative probe offers only a classical choice at the layer being
+    # tested. A connection timeout or unrelated failure is NOT a pass.
+    - name: Prove classical-only authentication and key exchange are rejected
+      environment:
+        LC_ALL: C
+      ansible.builtin.command:
+        argv: '{{ [openssh_prefix ~ "/bin/ssh", "-vv"] + openssh_pilot_common_args + ["-o", "KexAlgorithms=" ~ item.kex, "-o", "HostKeyAlgorithms=" ~ item.host, "-o", "PubkeyAcceptedAlgorithms=" ~ item.user, "-i", openssh_pilot_client_dir.path ~ "/" ~ item.key, openssh_pilot_destination, "true"] }}'
+      loop:
+        - {name: classical KEX, kex: curve25519-sha256, host: ssh-mldsa44-ed25519, user: ssh-mldsa44-ed25519, key: mldsa44-ed25519, expected: 'no matching key exchange method found'}
+        - {name: classical host signature, kex: mlkem768x25519-sha256, host: ssh-ed25519, user: ssh-mldsa44-ed25519, key: mldsa44-ed25519, expected: 'no matching host key type found'}
+        - {name: authorized classical user key, kex: mlkem768x25519-sha256, host: ssh-mldsa44-ed25519, user: ssh-ed25519, key: ed25519, expected: 'Permission denied (publickey)'}
+      loop_control:
+        label: '{{ item.name }}'
+      register: openssh_pilot_negative
+      changed_when: false
+      failed_when: >-
+        openssh_pilot_negative.rc != 255 or
+        item.expected not in openssh_pilot_negative.stderr or
+        (item.key == 'ed25519' and
+         ('kex: algorithm: mlkem768x25519-sha256' not in openssh_pilot_negative.stderr or
+          'kex: host key algorithm: ssh-mldsa44-ed25519' not in openssh_pilot_negative.stderr))
+
+    - name: Report evidence from the actual server and client
+      ansible.builtin.debug:
+        msg: |-
+          PASS: real SSH login as {{ openssh_pilot_login.stdout | trim }} using the installed daemon.
+          PASS: hybrid KEX, host signature and user signature (not just compiled capabilities).
+          PASS: SFTP; classical-only KEX, host and authorized user keys rejected.
+          {% for line in openssh_pilot_login.stderr_lines if 'kex: algorithm:' in line or 'kex: host key algorithm:' in line or 'signing using' in line or 'Authenticated to' in line %}
+          {{ line }}
+          {% endfor %}
+          Production SSH configuration and other workflows are NOT validated by this test.
+
+    # Retain an optional short-lived server ONLY after all automated tests
+    # pass. Remove both disposable authorizations before handing it over.
+    - name: Replace disposable authorizations with the supplied public key only
+      become: true
+      ansible.builtin.copy:
+        dest: /run/local-openssh-pilot/authorized_keys
+        content: "{{ (openssh_pilot_extra_key.content | b64decode | trim) ~ '\n' }}"
+        owner: root
+        group: root
+        mode: '0644'
+      when: openssh_pilot_public_key | default('') | length > 0
+
+    - name: Mark the successfully tested pilot for optional cross-machine use
+      ansible.builtin.set_fact:
+        openssh_pilot_keep: true
+      when: openssh_pilot_public_key | default('') | length > 0
+
+    - name: Explain the optional next test and how to stop the listener
+      ansible.builtin.debug:
+        msg: |-
+          The temporary server is listening on 127.0.0.1:2222, with only the supplied hybrid key authorized.
+          Retrieve its public host key over your existing trusted SSH connection: /run/local-openssh-pilot/host_key.pub
+          Forward a local port through the existing SSH service to 127.0.0.1:2222 and verify host trust explicitly.
+          Stop now: sudo systemctl stop local-openssh-pilot.service
+          Logs: sudo journalctl -u local-openssh-pilot.service
+          Systemd stops it after two hours; it does not start at boot.
+      when: openssh_pilot_keep | bool
+
+  always:
+    # Always remove the client private test keys, even if an assertion fails.
+    - name: Remove disposable client keys and trust file
+      ansible.builtin.file:
+        path: '{{ openssh_pilot_client_dir.path }}'
+        state: absent
+      when: openssh_pilot_client_dir.path is defined
+
+    # The transient unit may already have exited and been collected. Never
+    # stop the stock ssh.service or ssh.socket. Systemd deletes RuntimeDirectory.
+    - name: Stop the temporary daemon unless explicitly retained after success
+      become: true
+      ansible.builtin.command:
+        argv: [systemctl, stop, local-openssh-pilot.service]
+      register: openssh_pilot_stop
+      changed_when: openssh_pilot_stop.rc == 0
+      failed_when: openssh_pilot_stop.rc != 0 and 'not loaded' not in openssh_pilot_stop.stderr
+      environment:
+        LC_ALL: C
+      when:
+        - openssh_pilot_claim.rc | default(-1) == 0
+        - openssh_pilot_started is defined
+        - not (openssh_pilot_keep | bool)
+
+    - name: Remove only the temporary server directory claimed by this run
+      become: true
+      ansible.builtin.file:
+        path: /run/local-openssh-pilot
+        state: absent
+      when:
+        - openssh_pilot_claim.rc | default(-1) == 0
+        - not (openssh_pilot_keep | bool)
+        - not (openssh_pilot_stop.failed | default(false))
+
+    - name: Report the cleanup policy
+      ansible.builtin.debug:
+        msg: >-
+          {% if openssh_pilot_keep | bool %}Disposable test keys removed; temporary listener retained for the optional external test.
+          {% else %}Temporary pilot cleanup completed. The existing SSH service remains untouched.{% endif %}

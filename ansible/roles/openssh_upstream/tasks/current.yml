@@ -1,0 +1,58 @@
+---
+# The requested prefix is versioned and root-owned. The install path calls
+# this file after verifying the tree; check mode reports only the intention.
+# Do not touch the old prefix or system /usr/bin executables. The shell may
+# opt into the stable client path independently of this role.
+- name: Explain the stable OpenSSH client selection
+  ansible.builtin.debug:
+    msg: |-
+      {% if ansible_check_mode %}DRY RUN: planned stable selection (no link changes).{% else %}Selecting the verified OpenSSH release.{% endif %}
+      Current target: {{ openssh_current_stat.stat.lnk_target | default('not selected') }}
+      Desired target: {{ openssh_prefix }}
+      {% if openssh_current_stat.stat.lnk_target | default('') == openssh_prefix %}
+      The link already selects this version; no change needed.
+      {% else %}
+      {% if ansible_check_mode %}Would update{% else %}Updating{% endif %} /opt/openssh/current after successful verification.
+      {% endif %}
+      Stock SSH, prior installations and shell configuration are preserved.
+
+# No force: never replace a normal file or directory, and never create a
+# dangling link. Skip an unchanged link to avoid unnecessary sudo.
+- name: Point current at the successfully verified installation
+  become: true
+  ansible.builtin.file:
+    src: '{{ openssh_prefix }}'
+    path: /opt/openssh/current
+    state: link
+    follow: false
+    force: false
+  when:
+    - not ansible_check_mode
+    - openssh_current_stat.stat.lnk_target | default('') != openssh_prefix
+
+- name: Verify the stable selection after applying it
+  ansible.builtin.stat:
+    path: /opt/openssh/current
+    follow: false
+    get_checksum: false
+  register: openssh_current_after
+  when: not ansible_check_mode
+
+- name: Confirm that current selects the requested installation
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - openssh_current_after.stat.islnk | default(false)
+      - openssh_current_after.stat.uid | default(-1) == 0
+      - openssh_current_after.stat.lnk_target | default('') == openssh_prefix
+    fail_msg: 'The stable OpenSSH link does not select the requested verified prefix. Inspect /opt/openssh/current.'
+  when: not ansible_check_mode
+
+- name: Report how to use the verified client
+  ansible.builtin.debug:
+    msg: |-
+      Stable path: /opt/openssh/current/bin/ssh
+      {% if ansible_check_mode %}This is a plan; the link was not changed.{% else %}The stable link has been verified.{% endif %}
+      To opt in, prepend /opt/openssh/current/bin to PATH when it exists.
+      The distribution client remains available at /usr/bin/ssh.
+      Existing SSH agents and SSH server services are not switched.

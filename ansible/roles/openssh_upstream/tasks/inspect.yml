@@ -75,7 +75,8 @@
     msg: |-
       Executable: {{ openssh_path_location.stdout | default('') | trim or 'not found' }}
       Version: {{ ((openssh_path_version.stdout_lines | default([])) + (openssh_path_version.stderr_lines | default([]))) | select('search', 'OpenSSH_') | join('; ') or 'unknown' }}
-      Provisioning does not change PATH or the default SSH client.
+      Provisioning never edits PATH. If PATH prefers /opt/openssh/current/bin,
+      the selected client follows the verified installation.
 
 # Probe the same properties of stock and versioned installations. A named
 # loop variable avoids nested item.item expressions and keeps the probe

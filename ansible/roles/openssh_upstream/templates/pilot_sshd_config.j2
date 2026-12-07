@@ -1,0 +1,28 @@
+# Temporary local integration-test server; NOT the production configuration.
+Port 2222
+AddressFamily inet
+ListenAddress 127.0.0.1
+HostKey /run/local-openssh-pilot/host_key
+PidFile /run/local-openssh-pilot/sshd.pid
+AuthorizedKeysFile /run/local-openssh-pilot/authorized_keys
+AllowUsers {{ ansible_facts.user_id }}
+PermitRootLogin no
+StrictModes yes
+UsePAM yes
+PubkeyAuthentication yes
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+HostbasedAuthentication no
+GSSAPIAuthentication no
+PermitEmptyPasswords no
+KexAlgorithms mlkem768x25519-sha256
+HostKeyAlgorithms ssh-mldsa44-ed25519
+PubkeyAcceptedAlgorithms ssh-mldsa44-ed25519
+CASignatureAlgorithms ssh-mldsa44-ed25519
+AllowAgentForwarding yes
+AllowTcpForwarding yes
+X11Forwarding no
+PermitUserEnvironment no
+Subsystem sftp internal-sftp
+LogLevel VERBOSE

@@ -23,6 +23,9 @@ bash run_provision.sh -K -e openssh_install_method=binary
 # Build/export a fresh binary even if the installation already exists
 bash run_provision.sh -K -e openssh_export_binary=true
 
+# Test the installed SSH server on loopback, then automatically stop it
+bash run_provision.sh -K -e openssh_server_pilot=true
+
 # Prepare a new release pin (change the example version as appropriate)
 bash openssh_release_pin.sh 10.6p2
 '

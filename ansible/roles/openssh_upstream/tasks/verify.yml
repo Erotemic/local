@@ -13,7 +13,8 @@
       Installed at: {{ openssh_prefix }}
       Build record matches release, platform, prefix and test policy; runtime libraries resolve.
       Compiled client capabilities: ML-KEM + X25519; ML-DSA-44 + Ed25519 keys/signatures.
-      No server started or replaced, no new keys, no PATH change.
+      No server started or replaced, no new keys, no PATH edits.
+      The next step selects this verified release via /opt/openssh/current.
       To use the new client explicitly: {{ openssh_prefix }}/bin/ssh -V
       Actual host/user authentication and enforced server policy: NOT tested.
 
