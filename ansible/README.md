@@ -43,7 +43,15 @@ or install other dotfiles.
 
 The `-K` flag is the ordinary Ansible
 option for prompting for the sudo password; it is **not** forced by the script.
-Run as your regular user, not with sudo. The wrapper uses the built-in default
+Run as your regular user, not with sudo. For interactive PAM (e.g. YubiKey),
+try `sudo -v` in the same terminal, then run `bash run_provision.sh` without
+`-K`. This only works if the existing sudo policy permits Ansible to reuse
+that authentication. The role probes become before doing privileged work.
+A cached credential can expire during a long build; the probe does not
+bypass MFA or guarantee later privileged tasks will succeed. Do not change
+sudoers or PAM just for this playbook. Dry runs never execute the probe.
+
+The wrapper uses the built-in default
 callback in YAML result format, hides skipped task/host results and shows the
 source path of failed tasks. It does not suppress warnings or errors, and it
 forwards all Ansible options as written. Add `-v` for detailed raw probe results.
@@ -200,9 +208,16 @@ provenance metadata, not a fresh cryptographic verification of installed
 binaries. Unknown prefixes, including ones created with a different build
 record format, are rejected. Successful build directories are removed unless
 requested; failures retain the build directory (printed by Ansible) and logs.
-Ansible does not stream subprocess output while a command runs. The build
-helper writes `progress.log` and phase logs to that directory; use `tail -F`
-from another terminal on the managed machine to follow them.
+Ansible does not stream subprocess output while a command runs. The source
+build uses standard async polling every ten seconds with a two-hour limit;
+a poll indicates the job has not yet returned, not that it is making progress.
+The build helper writes `progress.log` and phase logs to that directory; use
+`tail -F` from another terminal on the managed machine to follow them. Source
+network transfers have explicit connection and transfer timeouts and log each
+requested URL. Ansible interruption may leave the asynchronous unprivileged
+build running until it finishes or times out. Inspect running processes and
+logs before starting another build; do not remove its working directory while
+it is active. Apt and root-owned publication are not asynchronous.
 
 ### Prefer binaries, retain the source fallback
 

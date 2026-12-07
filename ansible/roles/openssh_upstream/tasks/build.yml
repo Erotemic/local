@@ -22,25 +22,26 @@
     prefix: openssh-build-
   register: openssh_build_dir
 
-- name: Explain the build steps and where to follow progress
-  ansible.builtin.debug:
-    msg: |-
-      Building OpenSSH {{ openssh_release.version }} as the ordinary login user.
-      Build directory: {{ openssh_build_dir.path }} (on the managed machine)
-      The next command verifies the signature, configures, compiles, tests and stages.
-      Ansible waits for the command to finish; to watch progress in another terminal:
-        ls -l {{ openssh_build_dir.path }}
-        tail -F {{ openssh_build_dir.path }}/progress.log
-        tail -F {{ openssh_build_dir.path }}/build.log
-      Logs appear as each phase begins and are retained on failure.
-      Full regression suite: {{ 'enabled' if openssh_run_full_tests | bool else 'not requested (unit tests always run)' }}
-
 - name: Copy the small unprivileged build recipe
   ansible.builtin.copy:
     src: '{{ item }}'
     dest: '{{ openssh_build_dir.path }}/{{ item }}'
     mode: '0700'
   loop: [build-openssh.sh, fetch-openssh-source.sh]
+
+# The normal callback can delay the next task banner when skipped results
+# are hidden. Put this message immediately before the long-running command.
+- name: Start the source build and explain live progress
+  ansible.builtin.debug:
+    msg: |-
+      Building OpenSSH {{ openssh_release.version }} as the ordinary login user.
+      Build directory: {{ openssh_build_dir.path }} (on the managed machine)
+      The next command verifies the signature, configures, compiles, tests and stages.
+      Ansible polls every 10 seconds while the build runs (limit: two hours).
+      The poll is a heartbeat, not proof of compilation progress. For live logs:
+        tail -F {{ openssh_build_dir.path }}/progress.log {{ openssh_build_dir.path }}/source.log {{ openssh_build_dir.path }}/configure.log {{ openssh_build_dir.path }}/build.log {{ openssh_build_dir.path }}/unit.log
+      Logs appear as each phase begins and are retained on failure.
+      Full regression suite: {{ 'enabled' if openssh_run_full_tests | bool else 'not requested (unit tests always run)' }}
 
 - name: Verify signed upstream source, compile, test and stage
   ansible.builtin.command:
@@ -54,6 +55,11 @@
       - '{{ openssh_build_jobs | int | string }}'
       - '{{ (openssh_run_full_tests | bool) | ternary("yes", "no") }}'
     chdir: '{{ openssh_build_dir.path }}'
+  # Standard Ansible async polling gives a heartbeat and an overall limit.
+  # Only this unprivileged, apply-only task runs asynchronously; no apt,
+  # publication or service operations are detached from the playbook.
+  async: 7200
+  poll: 10
   register: openssh_build
 
 - name: Report completed unprivileged build stages

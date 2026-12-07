@@ -14,12 +14,16 @@ base=https://cdn.openbsd.org/pub/OpenBSD/OpenSSH
 tarball=openssh-$version.tar.gz
 work=$PWD
 fetch() {
-    curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --show-error --silent --location --retry 3 --output "$2" "$1"
+    # A network outage must fail with diagnostics instead of silently hanging.
+    # Each transfer is bounded; retries have their own total time budget.
+    printf 'Downloading %s\n' "$1" >&2
+    curl --connect-timeout 15 --max-time 120 --retry-max-time 180 --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --show-error --silent --location --retry 2 --output "$2" "$1"
 }
 printf 'Fetching %s and its detached signature from OpenBSD\n' "$tarball" >&2
 fetch "$base/portable/$tarball" "$tarball"
 fetch "$base/portable/$tarball.asc" "$tarball.asc"
 fetch "$base/RELEASE_KEY.asc" RELEASE_KEY.asc
+printf 'Downloads complete; checking checksum and detached signature\n' >&2
 actual=$(sha256sum "$tarball")
 actual=${actual%% *}
 if [[ -n $expected && $actual != "$expected" ]]; then

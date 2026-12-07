@@ -159,7 +159,11 @@
       BUILD: {{ 'fresh binary export requested' if openssh_export_binary | bool else ('source explicitly requested' if openssh_install_method == 'source' else 'no approved available binary; use signed upstream source') }}.
       Parallel build jobs: {{ openssh_build_jobs }}.
       {% if ansible_check_mode %}Would{% else %}Will{% endif %} check/install build dependencies, verify source, compile, test, stage and export a reusable archive.
-      {% if openssh_existing.stat.exists %}Existing installation is preserved (export only).{% else %}Publish to {{ openssh_prefix }}.{% endif %}
+      {% if openssh_existing.stat.exists %}
+      Existing installation is preserved (export only).
+      {% else %}
+      Publish to {{ openssh_prefix }}.
+      {% endif %}
       {% endif %}
       After verification, select {{ openssh_prefix }} via /opt/openssh/current.
       No SSH service activation, key generation or shell configuration changes.
@@ -172,6 +176,37 @@
     openssh_check_tree: '{{ openssh_prefix }}'
     openssh_check_owner: 0
   when: openssh_existing.stat.exists and openssh_selected_method == 'source'
+
+# Check the same become mechanism used by the privileged tasks, before
+# any package changes or expensive build/download. Do not prompt during a
+# dry run or a fully unchanged installation. This is a point-in-time check:
+# a cached sudo credential can still expire during a long build.
+- name: Verify privilege escalation before changing system state
+  when:
+    - not ansible_check_mode
+    - >-
+      openssh_selected_method != 'reuse' or
+      openssh_current_stat.stat.lnk_target | default('') != openssh_prefix or
+      openssh_server_pilot | default(false) | bool
+  block:
+    - name: Check that Ansible can use the existing sudo policy
+      become: true
+      ansible.builtin.command:
+        argv: [/usr/bin/id, -u]
+      register: openssh_become_probe
+      changed_when: false
+      failed_when: openssh_become_probe.rc != 0 or openssh_become_probe.stdout | trim != '0'
+  rescue:
+    - name: Explain how to resolve sudo authentication before provisioning
+      ansible.builtin.fail:
+        msg: |-
+          Ansible could not obtain root privileges using the existing sudo policy.
+          For password-based sudo, rerun with -K and the correct password.
+          For interactive PAM or a hardware token, run sudo -v in the same
+          terminal, then try the playbook without -K if cached sudo is permitted.
+          Do not disable MFA or run the entire playbook as root. If the probe
+          still fails, the local sudo policy may not support cached automation.
+          No OpenSSH dependency installation or build has been started.
 
 # The apt solver is relevant only to source builds. Binary downloads must
 # have compatible installed runtime libraries; never silently change apt.
@@ -222,8 +257,12 @@
 - name: Explain remaining limits of a dry-run plan
   ansible.builtin.debug:
     msg: |-
-      DRY RUN COMPLETE: would {{ openssh_selected_method }} {{ openssh_artifact_id }}.
-      {% if openssh_selected_method == 'source' %}Package simulation used cached apt metadata without sudo. Source authenticity and build success have not yet been verified.{% else %}Binary bytes, checksum, build metadata and runtime linkage have not yet been verified.{% endif %}
+      DRY RUN COMPLETE: would {{ 'build from source' if openssh_selected_method == 'source' else 'install an approved binary for' }} {{ openssh_artifact_id }}.
+      {% if openssh_selected_method == 'source' %}
+      Package simulation used cached apt metadata without sudo. Source authenticity and build success have not yet been verified.
+      {% else %}
+      Binary contents, build metadata and runtime linkage have not yet been fully verified.
+      {% endif %}
       No installation or network authentication was performed.
       Apply with: bash run_provision.sh -K (omit -K for passwordless sudo).
   when: ansible_check_mode and openssh_selected_method != 'reuse'

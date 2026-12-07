@@ -6,7 +6,11 @@
 - name: Explain the stable OpenSSH client selection
   ansible.builtin.debug:
     msg: |-
-      {% if ansible_check_mode %}DRY RUN: planned stable selection (no link changes).{% else %}Selecting the verified OpenSSH release.{% endif %}
+      {% if ansible_check_mode %}
+      DRY RUN: planned stable selection (no link changes).
+      {% else %}
+      Selecting the verified OpenSSH release.
+      {% endif %}
       Current target: {{ openssh_current_stat.stat.lnk_target | default('not selected') }}
       Desired target: {{ openssh_prefix }}
       {% if openssh_current_stat.stat.lnk_target | default('') == openssh_prefix %}
@@ -52,7 +56,11 @@
   ansible.builtin.debug:
     msg: |-
       Stable path: /opt/openssh/current/bin/ssh
-      {% if ansible_check_mode %}This is a plan; the link was not changed.{% else %}The stable link has been verified.{% endif %}
+      {% if ansible_check_mode %}
+      This is a plan; the link was not changed.
+      {% else %}
+      The stable link has been verified.
+      {% endif %}
       To opt in, prepend /opt/openssh/current/bin to PATH when it exists.
       The distribution client remains available at /usr/bin/ssh.
       Existing SSH agents and SSH server services are not switched.

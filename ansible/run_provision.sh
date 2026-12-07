@@ -13,6 +13,10 @@ bash run_provision.sh --check --diff
 # Apply (prompt for the sudo password)
 bash run_provision.sh -K
 
+# Apply with interactive hardware-backed sudo, if cached sudo is allowed
+sudo -v
+bash run_provision.sh
+
 # Apply if sudo is passwordless
 bash run_provision.sh
 
