@@ -457,6 +457,12 @@ if [ -d "$PYENV_ROOT" ]; then
     execute_pyenv_ext_complete_script
 fi
 
+
+# Prefer provisioned OpenSSH when available.
+if [[ -x /opt/openssh/current/bin/ssh ]]; then
+    export PATH="/opt/openssh/current/bin:$PATH"
+fi
+
 # Clean paths again before workon stuff happens
 #export PATH=$(pathvar_clean PATH)
 #export LD_LIBRARY_PATH=$(pathvar_clean LD_LIBRARY_PATH)

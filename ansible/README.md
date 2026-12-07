@@ -7,7 +7,8 @@ private hostnames, authorization relationships, or machine-specific reports.
 
 ## Normal local setup
 
-Once the base environment (`init.sh`, uv, and sudo access) is ready:
+On a supported Ubuntu machine with system Python and sudo access, after
+cloning the repository (`init.sh` is optional):
 
 ```sh
 cd ~/local/ansible
@@ -23,7 +24,24 @@ bash run_provision.sh
 ```
 
 `run_provision.sh` is a small, editable shell recipe rather than a custom CLI.
-It uses uv to run standard Ansible. The `-K` flag is the ordinary Ansible
+It uses uv to run standard Ansible. If uv is not on PATH, the wrapper checks
+`~/.local/bin/uv` and the older `~/.cargo/bin/uv` location before bootstrapping
+uv. On a fresh machine it downloads the [official Astral installer](https://docs.astral.sh/uv/getting-started/installation/)
+using curl or wget, then executes it as the regular user, installing into
+`~/.local/bin` without modifying shell profiles. This bootstrap trusts the
+upstream installer over HTTPS; unlike the OpenSSH release, uv is not pinned
+or independently signature-verified by this role. If neither downloader is
+available, install curl and ca-certificates first. To avoid automatic
+bootstrap, install uv yourself before running this script.
+
+`uv tool run` is equivalent to `uvx`. The wrapper explicitly requests Python
+3.13 for the Ansible controller; uv obtains it if needed. This also works on
+Jammy without replacing its system Python. The target interpreter remains
+`/usr/bin/python3`. The first invocation, including `--check`, may install
+user-local uv and download/cache Python and Ansible. It does not run `init.sh`
+or install other dotfiles.
+
+The `-K` flag is the ordinary Ansible
 option for prompting for the sudo password; it is **not** forced by the script.
 Run as your regular user, not with sudo. The wrapper uses the built-in default
 callback in YAML result format, hides skipped task/host results and shows the
@@ -87,7 +105,7 @@ cleanup runs in check mode. The package simulation can be incomplete if apt
 configuration is not readable or metadata is stale; apply repeats preflight
 with its normal privileges and metadata refresh/check. The dry run cannot
 establish source authenticity, build success or live authentication for a
-not-yet-installed release. uv may cache Ansible itself during a dry run.
+not-yet-installed release. On a fresh machine the wrapper may install uv and cache Python and Ansible during a dry run.
 
 ## OpenSSH: inspect first, install explicitly
 
