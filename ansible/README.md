@@ -186,6 +186,38 @@ policy can be configured separately after validating all required clients.
 
 **Status and recovery:**
 
+From the ordinary login shell, inspect both client and server independently
+of Ansible:
+
+```bash
+bash ssh_status.sh
+bash ssh_status.sh --require-upstream
+```
+
+The report shows the PATH-selected client, the provisioned client, the actual
+port-22 listener executable(s), the server transaction phase, the persistent
+systemd boot links and masks, and whether rollback is still armed. The server
+probes use ordinary sudo (including interactive PAM/YubiKey if required) for
+`cat`, `ss` and `readlink`; the checkout script itself runs unprivileged.
+This is read-only, uses no uv/Ansible, and needs no full installed-tree audit.
+
+`CONFIRMED UPSTREAM; no automatic rollback scheduled` means the selected
+versioned daemon owns every port-22 listener, the activation is confirmed,
+the dedicated service is enabled persistently, stock service/socket masks
+are persistent, and the rollback timer is inactive and disabled. The
+`--require-upstream` option exits nonzero if any of those checks fail.
+On a client-only machine, the ordinary report can show distribution SSH
+or no server without requiring the upstream server to be enabled.
+
+Check the report after confirmation, and repeat it after an actual reboot
+or after the original rollback interval has passed. The boot time in the
+report helps distinguish those observations. A pre-reboot status is a
+prediction from current systemd and transaction state, not proof of future
+boot success. Verify a fresh remote SSH login separately. The PATH report
+reflects executable lookup, not aliases, shell functions or an SSH agent.
+
+Additional diagnostics and recovery:
+
 ```bash
 bash run_provision.sh -K -e openssh_server_action=status
 sudo ss -ltnp 'sport = :22'
