@@ -1,16 +1,12 @@
 ---
 # The requested prefix is versioned and root-owned. The install path calls
 # this file after verifying the tree; check mode reports only the intention.
-# Do not touch the old prefix or system /usr/bin executables. The shell may
-# opt into the stable client path independently of this role.
+# Do not touch the old prefix or system /usr/bin executables. The shell can
+# use the stable client path via the system-wide aliases below.
 - name: Explain the stable OpenSSH client selection
   ansible.builtin.debug:
     msg: |-
-      {% if ansible_check_mode %}
-      DRY RUN: planned stable selection (no link changes).
-      {% else %}
-      Selecting the verified OpenSSH release.
-      {% endif %}
+      {% if ansible_check_mode %}DRY RUN: planned stable selection (no link changes).{% else %}Selecting the verified OpenSSH release.{% endif %}
       Current target: {{ openssh_current_stat.stat.lnk_target | default('not selected') }}
       Desired target: {{ openssh_prefix }}
       {% if openssh_current_stat.stat.lnk_target | default('') == openssh_prefix %}
@@ -52,15 +48,40 @@
     fail_msg: 'The stable OpenSSH link does not select the requested verified prefix. Inspect /opt/openssh/current.'
   when: not ansible_check_mode
 
+# All aliases point through current; upgrades only change that one link.
+# Recheck collisions as root before writing, and avoid sudo on unchanged runs.
+- name: Apply system-wide client aliases after selecting the verified release
+  become: true
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/client-links.py') }}"
+      - "{{ 'enable' if openssh_manage_client_links | default(true) | bool else 'disable' }}"
+      - --apply
+  register: openssh_client_links_applied
+  changed_when: >-
+    openssh_client_links_applied.rc == 0 and
+    ((openssh_client_links_applied.stdout | from_json).create | length > 0 or
+    (openssh_client_links_applied.stdout | from_json).remove | length > 0)
+  when:
+    - not ansible_check_mode
+    - >-
+      (openssh_client_link_plan.stdout | from_json).create | length > 0 or
+      (openssh_client_link_plan.stdout | from_json).remove | length > 0
+
 - name: Report how to use the verified client
   ansible.builtin.debug:
     msg: |-
       Stable path: /opt/openssh/current/bin/ssh
-      {% if ansible_check_mode %}
-      This is a plan; the link was not changed.
+      {% if ansible_check_mode %}This is a plan; the link was not changed.{% else %}The stable link has been verified.{% endif %}
+      {% if openssh_manage_client_links | default(true) | bool %}
+      {% if ansible_check_mode %}Would manage{% else %}Managed{% endif %} client aliases in /usr/local/bin (ssh, scp, sftp, ssh-keygen, ssh-keyscan, ssh-add, ssh-agent).
+      Normal Ubuntu PATH selects these without shell profile changes.
+      Run hash -r in an existing Bash session, then ssh -V to check.
       {% else %}
-      The stable link has been verified.
+      System-wide aliases are disabled; only matching managed links are removed on apply.
+      The stable path remains available for explicit invocation.
       {% endif %}
-      To opt in, prepend /opt/openssh/current/bin to PATH when it exists.
       The distribution client remains available at /usr/bin/ssh.
       Existing SSH agents and SSH server services are not switched.

@@ -43,15 +43,22 @@ This reuses the requested installed version, uses an approved compatible
 binary archive, or builds from authenticated upstream source. It selects
 `/opt/openssh/current`. It does **not** change the running SSH server.
 
-**2. Select the new client.** Put this in your own shell initialization:
+**2. Verify the default client.** Provisioning manages these root-owned links:
 
-```bash
-if [[ -x /opt/openssh/current/bin/ssh ]]; then
-    export PATH="/opt/openssh/current/bin:$PATH"
-fi
+```text
+/usr/local/bin/ssh -> /opt/openssh/current/bin/ssh
+/usr/local/bin/scp -> /opt/openssh/current/bin/scp
+/usr/local/bin/sftp -> /opt/openssh/current/bin/sftp
+/usr/local/bin/ssh-keygen -> /opt/openssh/current/bin/ssh-keygen
+/usr/local/bin/ssh-keyscan -> /opt/openssh/current/bin/ssh-keyscan
+/usr/local/bin/ssh-add -> /opt/openssh/current/bin/ssh-add
+/usr/local/bin/ssh-agent -> /opt/openssh/current/bin/ssh-agent
 ```
 
-Run the same block in your current shell and verify:
+On a normal Ubuntu PATH, this selects the new client for every user without
+editing shell initialization. Remove any earlier manual PATH addition if
+desired; provisioning never edits your dotfiles. Clear the current shell's
+cached command locations once, then verify:
 
 ```bash
 hash -r
@@ -59,8 +66,24 @@ command -v ssh
 ssh -V
 ```
 
-The stock client remains at `/usr/bin/ssh`. Existing SSH agents are not
-replaced; if you use an agent, check that it supports the new key type.
+Expected: `/usr/local/bin/ssh` (or an explicit earlier PATH entry selecting
+the same binary). Future provisioning selects a verified release by updating
+`/opt/openssh/current`; the aliases do not need to be changed. The stock client
+remains at `/usr/bin/ssh`. Existing SSH agents are not replaced. Programs using
+an absolute `/usr/bin/ssh` path still use the distribution client.
+
+An existing file, directory or unrelated link at any of these alias paths
+causes provisioning to fail before a build or selection change, rather than
+overwrite it. To keep the stock PATH selection instead, opt out:
+
+```bash
+bash run_provision.sh -K -e openssh_manage_client_links=false
+```
+
+This removes only root-owned links with the exact managed targets above;
+manual PATH overrides and unrelated files are left alone. It still maintains
+`/opt/openssh/current`. Persist this setting in your own inventory if desired.
+Server actions never change the client aliases.
 
 **3. Install or generate a hybrid user identity.** Use your existing private
 identity provisioning if you already have one. Keep the working private key

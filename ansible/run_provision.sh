@@ -10,8 +10,11 @@ cd ~/local/ansible
 # Dry run (no sudo password needed for the OpenSSH role)
 bash run_provision.sh --check --diff
 
-# Apply (prompt for the sudo password)
+# Apply (prompt for the sudo password); also select the system-wide client
 bash run_provision.sh -K
+
+# Keep the stock PATH selection (remove only managed client aliases)
+bash run_provision.sh -K -e openssh_manage_client_links=false
 
 # Apply with interactive hardware-backed sudo (local terminal only).
 # Askpass sends sudo prompts to this terminal, without Ansible reading a password.

@@ -60,6 +60,23 @@
     fail_msg: '/opt/openssh/current exists but is not a root-owned link to a versioned OpenSSH installation. Inspect it manually; nothing will replace it.'
   when: openssh_current_stat.stat.exists
 
+# Plan the system-wide client aliases before any privileged work or build.
+# One read-only command avoids seven separate Ansible stat tasks.
+- name: Check system-wide client aliases without changing them
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/client-links.py') }}"
+      - "{{ 'enable' if openssh_manage_client_links | default(true) | bool else 'disable' }}"
+  register: openssh_client_link_plan
+  changed_when: false
+  check_mode: false
+
+- name: Report planned client alias changes
+  ansible.builtin.debug:
+    msg: '{{ openssh_client_link_plan.stdout | from_json }}'
+
 - name: Check requested prefix
   ansible.builtin.stat:
     path: '{{ openssh_prefix }}'
@@ -188,6 +205,8 @@
     - >-
       openssh_selected_method != 'reuse' or
       openssh_current_stat.stat.lnk_target | default('') != openssh_prefix or
+      (openssh_client_link_plan.stdout | from_json).create | length > 0 or
+      (openssh_client_link_plan.stdout | from_json).remove | length > 0 or
       openssh_server_pilot | default(false) | bool
   block:
     - name: Check that Ansible can use the existing sudo policy

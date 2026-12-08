@@ -151,8 +151,8 @@ LTS. It reports stock package versions/candidates, the PATH-selected client,
 stock and pinned executable versions, and compiled hybrid/PQ algorithms. It
 can also install a pinned, signed portable OpenSSH release in
 `/opt/openssh/<artifact-id>`. After successful installation/verification, it
-selects the release via `/opt/openssh/current`. It does not edit PATH or
-switch the running SSH daemon.
+selects the release via `/opt/openssh/current` and manages `/usr/local/bin`
+client aliases by default. It does not edit PATH or switch the running SSH daemon.
 
 The playbook defaults to read-only inspection. Run it as an ordinary user;
 only system-level apt, publication and stable-link tasks use become. Ansible needs Python on the
@@ -477,25 +477,35 @@ that path is rejected rather than overwritten. Older versioned installations
 are retained. There is no automatic downgrade prevention: the reviewed
 release pin is the desired version, not a minimum version.
 
-To use the provisioned client on any machine, put this in your own shell
-initialization (the provisioning role does not edit it):
+By default, the same provisioning run manages root-owned symlinks in
+`/usr/local/bin` for `ssh`, `scp`, `sftp`, `ssh-keygen`, `ssh-keyscan`,
+`ssh-add` and `ssh-agent`. Each points to the corresponding executable in
+`/opt/openssh/current/bin`. The ordinary Ubuntu PATH prefers these aliases;
+no per-user shell configuration is necessary. In an existing Bash session,
+run `hash -r` once if it had cached `/usr/bin/ssh`.
 
-```bash
-if [[ -x /opt/openssh/current/bin/ssh ]]; then
-    export PATH="/opt/openssh/current/bin:$PATH"
-fi
-```
+The role checks all seven paths before starting a build or changing the
+selection. It refuses unmanaged files, directories and different symlinks,
+including dangling links. The alias directory and its ancestors must be
+root-owned directories without group/world write access. Exact root-owned
+links to the stable targets are treated as managed, even if created manually.
+The checks are batched; repeated provisioning requires no privileged alias
+operation when the links already match. A failed partial creation is safe to
+retry; the role never overwrites another file to create an alias.
 
-Use `/opt/openssh/current/bin/ssh-keygen` for version-independent explicit
-invocations. The stock client remains at `/usr/bin/ssh`. Already-running SSH
-agents, existing sessions, GUI programs with a different PATH and the port-22
-service are not changed by selecting a client version. To roll back to an
-older supported release, restore its reviewed release pin and run provisioning
-again; the old installed tree must still pass verification. For immediate
-access to the distribution client, invoke `/usr/bin/ssh` directly or remove
-the PATH preference. Remove a versioned prefix only after confirming no
-process or configuration uses it; there is no automatic deletion or daemon
-switch during ordinary software provisioning. See Production server activation below.
+Set `openssh_manage_client_links=false` to remove only these exact links and
+keep the stable installation available. Inspection-only runs and production
+server actions do not manage aliases. Dry runs report the planned changes
+without sudo. The opt-out does not remove any manually configured PATH entry.
+
+The stock client remains at `/usr/bin/ssh`. Already-running SSH agents,
+existing sessions, programs with a different PATH or an absolute binary path,
+and the port-22 service are not changed by selecting a client version. To
+roll back to an older supported release, restore its reviewed release pin and
+run provisioning again; the old installed tree must still pass verification.
+Remove a versioned prefix only after confirming no process or configuration
+uses it; there is no automatic deletion or daemon switch during ordinary
+software provisioning. See Production server activation below.
 
 ## Private repository integration
 
