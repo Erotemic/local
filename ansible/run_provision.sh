@@ -28,8 +28,11 @@ bash run_provision.sh -K -e openssh_build_timeout_seconds=21600
 # Apply if sudo is passwordless
 bash run_provision.sh
 
-# More diagnostics
-bash run_provision.sh --check -v
+# More diagnostics: full installed-tree audit and package inventory
+bash run_provision.sh --check --diff -e openssh_audit=true
+
+# Read-only inventory without installation
+bash run_provision.sh -e openssh_install=false
 
 # Require a reviewed compatible binary; never compile
 bash run_provision.sh -K -e openssh_install_method=binary
@@ -40,6 +43,8 @@ bash run_provision.sh -K -e openssh_export_binary=true
 # Test the installed SSH server on loopback, then automatically stop it
 bash run_provision.sh -K -e openssh_server_pilot=true
 
+# Install the pinned version first with the ordinary apply command above.
+# Server actions never install software or change client selection.
 # Prepare the normal port-22 daemon; preserve the running stock service.
 bash run_provision.sh -K -e openssh_server_action=prepare
 

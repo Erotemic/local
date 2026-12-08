@@ -145,7 +145,7 @@
       Platform: {{ openssh_platform }} (dpkg userland architecture).
       {% if openssh_selected_method == 'reuse' %}
       REUSE: {{ openssh_prefix }} already exists.
-      Verify provenance, permissions, runtime linkage and hybrid capabilities. Do not overwrite it.
+      Check provenance, permissions and version. Full linkage and algorithm audit only on request. Do not overwrite it.
       {% elif openssh_selected_method == 'binary' %}
       BINARY: exact release/platform artifact is explicitly approved.
       {% if openssh_binary_origin == 'cache' %}
@@ -248,7 +248,7 @@
   ansible.builtin.include_tasks: publish.yml
   when: not openssh_existing.stat.exists and openssh_selected_method != 'reuse' and not ansible_check_mode
 
-- name: Verify the existing or newly installed build
+- name: Check the existing or newly installed build
   ansible.builtin.include_tasks: verify.yml
   when: openssh_selected_method == 'reuse' or not ansible_check_mode
 

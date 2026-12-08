@@ -1,0 +1,38 @@
+---
+# Server administration does not download/build software or change the
+# client selection. Install the pinned release first with ordinary provisioning.
+- name: Identify the platform for the pinned server
+  ansible.builtin.import_tasks: platform.yml
+
+- name: Require the supported versioned installation
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - ansible_facts.distribution == 'Ubuntu'
+      - ansible_facts.user_id != 'root'
+      - openssh_release.version is match('^[0-9]+[.][0-9]+p[0-9]+$')
+      - openssh_platform is match('^ubuntu(22[.]04|24[.]04)-(amd64|arm64|armhf)$')
+      - openssh_prefix == '/opt/openssh/' ~ openssh_artifact_id
+      - openssh_prefix is match('^/opt/openssh/[0-9]+[.][0-9]+p[0-9]+-ubuntu(22[.]04|24[.]04)-(amd64|arm64|armhf)$')
+    fail_msg: 'Production activation requires the supported, versioned Ubuntu installation.'
+
+- name: Check that the pinned server is already installed
+  ansible.builtin.stat:
+    path: '{{ openssh_prefix }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+  register: openssh_server_prefix
+
+- name: Install software separately before managing the server
+  ansible.builtin.assert:
+    quiet: true
+    that: openssh_server_prefix.stat.isdir | default(false)
+    fail_msg: 'Install the pinned software first: bash run_provision.sh -K (or your normal sudo mode). Server actions never build or install it.'
+
+- name: Check installed provenance and executable safety before server operation
+  ansible.builtin.include_tasks: check_tree.yml
+  vars:
+    openssh_check_tree: '{{ openssh_prefix }}'
+    openssh_check_owner: 0
+    openssh_check_full: '{{ openssh_audit | default(false) | bool }}'

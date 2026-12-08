@@ -1,0 +1,14 @@
+---
+# dpkg identifies the userland ABI, even on a Pi with a different kernel architecture.
+- name: Read Ubuntu package architecture (also in check mode)
+  ansible.builtin.command:
+    argv: [dpkg, --print-architecture]
+  register: openssh_dpkg_arch
+  changed_when: false
+  check_mode: false
+  when: ansible_facts.os_family == 'Debian'
+
+- name: Identify the build and binary compatibility platform
+  ansible.builtin.set_fact:
+    openssh_platform: '{{ ansible_facts.distribution | lower }}{{ ansible_facts.distribution_version }}-{{ openssh_dpkg_arch.stdout | default(ansible_facts.architecture) | trim }}'
+

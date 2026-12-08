@@ -6,13 +6,16 @@
     quiet: true
     that:
       - openssh_server_action | default('none') in ['none', 'prepare', 'enable', 'confirm', 'rollback', 'status']
-      - openssh_server_action | default('none') not in ['prepare', 'enable'] or openssh_install | bool
       - openssh_server_action | default('none') == 'none' or not (openssh_server_pilot | default(false) | bool)
-    fail_msg: 'Use one production action at a time; prepare/enable require openssh_install=true. Run the isolated pilot separately.'
+    fail_msg: 'Use one production action at a time. Run the isolated pilot separately. Install the pinned software before prepare/enable.'
 
 - name: Inspect or provision upstream SSH software
   ansible.builtin.include_tasks: software.yml
-  when: openssh_server_action | default('none') in ['none', 'prepare', 'enable']
+  when: openssh_server_action | default('none') == 'none'
+
+- name: Locate and check the already installed pinned server
+  ansible.builtin.include_tasks: server_preflight.yml
+  when: openssh_server_action | default('none') in ['prepare', 'enable']
 
 - name: Manage the production SSH server explicitly
   ansible.builtin.include_tasks: server.yml

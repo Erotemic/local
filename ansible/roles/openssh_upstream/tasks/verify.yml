@@ -1,18 +1,23 @@
 ---
-# Reuse exactly the same verification as for the staged installation.
+# New publications receive the full audit; ordinary reuse checks metadata and version.
 - name: Verify the root-owned installed tree
   ansible.builtin.include_tasks: check_tree.yml
   vars:
     openssh_check_tree: '{{ openssh_prefix }}'
     openssh_check_owner: 0
+    openssh_check_full: '{{ openssh_selected_method != "reuse" or openssh_audit | default(false) | bool }}'
 
 - name: Report verified installation and what it does not establish
   ansible.builtin.debug:
     msg: |-
-      VERIFIED: {{ openssh_installed_version.stderr }}
+      VERIFIED: {{ (openssh_tree_check.stdout | from_json).version }}
       Installed at: {{ openssh_prefix }}
-      Build record matches release, platform, prefix and test policy; runtime libraries resolve.
-      Compiled client capabilities: ML-KEM + X25519; ML-DSA-44 + Ed25519 keys/signatures.
+      Build record, ownership, executable modes and client version checked.
+      {% if (openssh_tree_check.stdout | from_json).full %}
+      Full audit: runtime libraries resolve and required hybrid algorithms are compiled in.
+      {% else %}
+      Reusing a published tree. Full linkage and algorithm audit not repeated; use openssh_audit=true to request it.
+      {% endif %}
       No server started or replaced, no new keys, no PATH edits.
       The next step selects this verified release via /opt/openssh/current.
       To use the new client explicitly: {{ openssh_prefix }}/bin/ssh -V
@@ -20,7 +25,7 @@
 
 - name: Show full build provenance record with -v
   ansible.builtin.debug:
-    msg: '{{ (openssh_record.content | b64decode).splitlines() }}'
+    msg: '{{ (openssh_tree_check.stdout | from_json).record }}'
     verbosity: 1
 
 - name: Remove temporary build only after verification succeeds

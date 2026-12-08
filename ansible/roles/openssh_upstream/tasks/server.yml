@@ -1,6 +1,6 @@
 ---
 # Only verified prefixes arrive here for prepare/enable, following the
-# normal install/verify path. Other actions bypass software provisioning.
+# lightweight installed-tree preflight. Server actions bypass software provisioning.
 - name: Explain the production SSH transition
   ansible.builtin.debug:
     msg: |-

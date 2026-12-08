@@ -2,19 +2,8 @@
 # Start here when reading the role. Inspection never changes the target.
 # Installation is opt-in; check mode follows the same planning/validation
 # path but skips all mutations. The stock SSH service is not managed here.
-# dpkg reports the installed userland architecture even on a Pi with a
-# 64-bit kernel and 32-bit userland. Never infer binary compatibility from uname.
-- name: Read Ubuntu package architecture (also in check mode)
-  ansible.builtin.command:
-    argv: [dpkg, --print-architecture]
-  register: openssh_dpkg_arch
-  changed_when: false
-  check_mode: false
-  when: ansible_facts.os_family == 'Debian'
-
-- name: Identify the build and binary compatibility platform
-  ansible.builtin.set_fact:
-    openssh_platform: '{{ ansible_facts.distribution | lower }}{{ ansible_facts.distribution_version }}-{{ openssh_dpkg_arch.stdout | default(ansible_facts.architecture) | trim }}'
+- name: Identify the platform for the pinned release
+  ansible.builtin.import_tasks: platform.yml
 
 - name: Explain the requested OpenSSH operation
   ansible.builtin.debug:
@@ -34,7 +23,8 @@
       Compiled algorithm support is not evidence of a successful SSH login.
 
 - name: Inspect installed and available SSH software
-  ansible.builtin.import_tasks: inspect.yml
+  ansible.builtin.include_tasks: inspect.yml
+  when: not (openssh_install | bool) or (openssh_audit | default(false) | bool)
 
 - name: Plan or provision the requested upstream version
   ansible.builtin.include_tasks: install.yml
