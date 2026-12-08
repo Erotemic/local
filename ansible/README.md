@@ -42,17 +42,16 @@ without changing the selected client. Preserves existing SSH authentication,
 MFA and explicit algorithm policies. Missing hybrid algorithms are reported,
 not silently enabled. No separate pilot or prepare command is required.
 
-When prompted, test a **fresh** login from another machine (use your own
-trusted host alias and normal authentication):
+The normal command is unattended after sudo. It checks the new port-22
+listener, performs a host-key-verified SSH handshake without user credentials,
+and confirms automatically if healthy. A failed check rolls back. Existing
+security policy and the rollback timer remain in force during the switch.
+This tests server transport, not remote user login or MFA. Use the optional
+`--guided` mode if you want a fresh external login before confirmation:
 
 ```bash
-ssh -v -o ControlMaster=no -o ControlPath=none server.example
+bash provision_ssh_server.sh --guided
 ```
-
-Verify the new remote version and complete any MFA. Type `confirm` in the
-provisioning terminal only if login works. Otherwise the ten-minute rollback
-timer restores the previous server. This confirmation is deliberately retained;
-a listener health check cannot prove that your normal remote login works.
 
 ### Client and server setup
 
@@ -60,9 +59,8 @@ a listener health check cannot prove that your normal remote login works.
 bash provision_ssh_all.sh
 ```
 
-Combines the two workflows in one invocation, with the same remote-login
-confirmation. Already confirmed installations do not need another confirmation
-when the same verified server is still listening.
+Combines the two workflows in one invocation, also unattended after sudo.
+Already confirmed installations are reused without restarting the server.
 
 ### Status and maintenance
 

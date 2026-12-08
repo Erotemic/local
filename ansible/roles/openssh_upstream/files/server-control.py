@@ -9,6 +9,7 @@ import difflib
 import fcntl
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import shlex
@@ -458,7 +459,7 @@ def restore(state):
     print('CHANGED: restored the original Ubuntu SSH service/socket.')
 
 
-def enable(prefix, state, require_hybrid=False):
+def enable(prefix, state, require_hybrid=False, guided=True):
     if state:
         refuse_legacy_kex_override()
         require(state['prefix'] == prefix, 'A different server release is selected; rollback first.')
@@ -493,21 +494,139 @@ def enable(prefix, state, require_hybrid=False):
             print(f'Immediate rollback failed: {exc}; inspect the rollback timer and journal.', flush=True)
         raise
     print('CHANGED: upstream SSH owns port 22. Rollback is armed for 10 minutes.')
-    print('Keep this session open. Test a new remote login, then explicitly confirm.')
+    if guided:
+        print('Keep this session open. Test a new remote login, then explicitly confirm.')
     status(state)
+
+
+def confirm(state):
+    require(state is not None, 'No production activation to confirm.')
+    refuse_legacy_kex_override()
+    require(listening(state['prefix']), 'Upstream daemon not listening; do not confirm.')
+    if state['phase'] == 'pending':
+        require(ctl('is-enabled', '--quiet', SERVICE, check=False).returncode == 0,
+                'Upstream service is not enabled at boot; do not confirm.')
+        # Flush service enablement and masks before committing.
+        os.sync()
+        # Commit before disarming. A timer already queued will see
+        # confirmed state under the same lock and do nothing.
+        state['phase'] = 'confirmed'
+        save(state)
+        ctl('disable', '--now', TIMER)
+        print('CHANGED: production activation confirmed.')
+    else:
+        ctl('disable', '--now', TIMER)
+    status(state)
+
+
+def probe_addresses():
+    """Return a connectable address for each port-22 listener of our daemon.
+
+    Check both families explicitly: ss may print an IPv6 wildcard as '*'.
+    Do not accept another process listening on a different address.
+    """
+    pid = prop(SERVICE, 'MainPID')
+    require(pid.isdigit() and int(pid) > 0, 'No upstream listener PID.')
+    addresses = []
+    for family, wildcard, loopback in [('-4', '0.0.0.0', '127.0.0.1'),
+                                       ('-6', '::', '::1')]:
+        output = run('/usr/bin/ss', '-H', family, '-ltnp', 'sport = :22').stdout
+        for line in output.splitlines():
+            fields = line.split()
+            require(len(fields) >= 6 and fields[0] == 'LISTEN' and
+                    set(re.findall(r'\bpid=(\d+),', line)) == {pid},
+                    f'Unexpected port-22 listener: {line}')
+            address, port = fields[3].rsplit(':', 1)
+            require(port == '22', f'Unexpected listener port: {line}')
+            address = address.strip('[]')
+            addresses.append((family, loopback if address in ('*', wildcard) else address))
+    require(addresses, 'No upstream port-22 addresses to probe.')
+    return list(dict.fromkeys(addresses))
+
+
+def probe_transport(prefix, user):
+    """Authenticate the server, not the user. No user secrets or PAM prompts.
+
+    The expected outcome is an authenticated transport followed by an
+    authentication-method response rejecting the client's unauthenticated
+    'none' request. A TCP connection or an exit status alone is insufficient.
+    """
+    config = parse_effective_config(run(f'{prefix}/sbin/sshd', '-T', '-f', CONF).stdout)
+    # Derive trust from the configured local host keys, never from ssh-keyscan
+    # or from the listener being tested. Use a private, short-lived trust file.
+    with tempfile.TemporaryDirectory(prefix='transport-', dir=STATE_DIR) as directory:
+        trust = Path(directory) / 'known_hosts'
+        keys = []
+        for name in config.get('hostkey', []):
+            if not Path(name).is_file():
+                continue
+            public = run(f'{prefix}/bin/ssh-keygen', '-y', '-P', '', '-f', name).stdout.split()
+            require(len(public) >= 2, f'Cannot derive host public key: {name}')
+            keys.append('local-openssh-activation ' + ' '.join(public[:2]))
+        require(keys, 'No configured host keys available to pin for the transport probe.')
+        trust.write_text('\n'.join(keys) + '\n')
+        for family, address in probe_addresses():
+            p = run(f'{prefix}/bin/ssh', family, '-v', '-F', '/dev/null', '-n', '-N', '-T',
+                    '-p', '22', '-l', user,
+                    '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5',
+                    '-o', 'ConnectionAttempts=1', '-o', 'ControlPath=none',
+                    '-o', 'IdentityAgent=none', '-o', 'IdentityFile=none',
+                    '-o', 'CertificateFile=none', '-o', 'PreferredAuthentications=none',
+                    '-o', 'PubkeyAuthentication=no', '-o', 'PasswordAuthentication=no',
+                    '-o', 'KbdInteractiveAuthentication=no', '-o', 'GSSAPIAuthentication=no',
+                    '-o', 'HostbasedAuthentication=no', '-o', 'ClearAllForwardings=yes',
+                    '-o', 'HostKeyAlias=local-openssh-activation',
+                    '-o', f'UserKnownHostsFile={trust}', '-o', 'GlobalKnownHostsFile=/dev/null',
+                    '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no',
+                    '--', address, timeout=15, check=False)
+            require(p.returncode == 255 and
+                    'debug1: SSH2_MSG_SERVICE_ACCEPT received' in p.stderr and
+                    re.search(r'^debug1: Authentications that can continue: \S+', p.stderr, re.M),
+                    f'Host-verified SSH transport probe failed at {address}:\n{p.stderr}')
+            print(f'Host-verified SSH transport and authentication-method response: {address}:22')
+    print('Transport verified; user authentication, MFA and external reachability were not tested.')
+
+
+def activate(prefix, state, user, require_hybrid=False):
+    """Unattended cutover, with the same durable rollback transaction."""
+    require(user and pwd.getpwnam(user).pw_uid != 0,
+            'Automatic activation requires the ordinary login account for its transport probe.')
+    enable(prefix, state, require_hybrid=require_hybrid, guided=False)
+    state = load()
+    require(state is not None, 'No activation transaction after enable.')
+    if state['phase'] == 'confirmed':
+        return  # enable already checked the selected live executable
+    try:
+        require(active(TIMER) and ctl('is-enabled', '--quiet', TIMER, check=False).returncode == 0,
+                'Pending activation has no active, boot-enabled rollback timer.')
+        probe_transport(prefix, user)
+        confirm(state)
+    except BaseException:
+        # If the commit has already been written, do not undo a committed
+        # transaction merely because reporting/disarming the timer failed.
+        pending = load()
+        if pending is not None and pending['phase'] == 'pending':
+            try:
+                restore(pending)
+            except Exception as exc:
+                print(f'Immediate rollback failed: {exc}; inspect rollback timer and journal.', flush=True)
+        raise
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['prepare', 'enable', 'confirm', 'rollback', 'rollback-if-pending', 'status'])
+    parser.add_argument('action', choices=['prepare', 'enable', 'activate', 'confirm', 'rollback', 'rollback-if-pending', 'status'])
     parser.add_argument('prefix', nargs='?')
+    parser.add_argument('--probe-user', help='Ordinary login account for the credential-free transport probe')
     parser.add_argument('--require-hybrid', action='store_true',
                         help='Require target hybrid readiness without changing policy')
     args = parser.parse_args()
     require(os.geteuid() == 0, 'Run via the Ansible role or sudo the installed helper.')
-    require(bool(args.prefix) == (args.action in ('prepare', 'enable')), 'Only prepare/enable take a versioned prefix.')
-    require(not args.require_hybrid or args.action in ('prepare', 'enable'),
-            'Hybrid readiness validation is only valid for prepare/enable.')
+    require(bool(args.prefix) == (args.action in ('prepare', 'enable', 'activate')), 'Only prepare/enable/activate take a versioned prefix.')
+    require(not args.require_hybrid or args.action in ('prepare', 'enable', 'activate'),
+            'Hybrid readiness validation is only valid for prepare/enable/activate.')
+    require(bool(args.probe_user) == (args.action == 'activate'),
+            'Only unattended activation requires --probe-user.')
     secure_dir(STATE_DIR, 0o700)
     with (STATE_DIR / 'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -525,24 +644,10 @@ def main():
                 print('Prepared only: the stock SSH listener remains unchanged.')
         elif args.action == 'enable':
             enable(args.prefix, state, require_hybrid=args.require_hybrid)
+        elif args.action == 'activate':
+            activate(args.prefix, state, args.probe_user, require_hybrid=args.require_hybrid)
         elif args.action == 'confirm':
-            require(state is not None, 'No production activation to confirm.')
-            refuse_legacy_kex_override()
-            require(listening(state['prefix']), 'Upstream daemon not listening; do not confirm.')
-            if state['phase'] == 'pending':
-                require(ctl('is-enabled', '--quiet', SERVICE, check=False).returncode == 0,
-                        'Upstream service is not enabled at boot; do not confirm.')
-                # Flush service enablement and masks before committing.
-                os.sync()
-                # Commit before disarming. A timer already queued will see
-                # confirmed state under the same lock and do nothing.
-                state['phase'] = 'confirmed'
-                save(state)
-                ctl('disable', '--now', TIMER)
-                print('CHANGED: production activation confirmed.')
-            else:
-                ctl('disable', '--now', TIMER)
-            status(state)
+            confirm(state)
         elif args.action in ('rollback', 'rollback-if-pending'):
             if state is None or (args.action == 'rollback-if-pending' and state['phase'] != 'pending'):
                 print('No pending rollback needed.' if args.action == 'rollback-if-pending' else 'No managed cutover to roll back.')

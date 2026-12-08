@@ -5,7 +5,7 @@
   ansible.builtin.assert:
     quiet: true
     that:
-      - openssh_server_action | default('none') in ['none', 'prepare', 'enable', 'activate', 'confirm', 'rollback', 'status']
+      - openssh_server_action | default('none') in ['none', 'prepare', 'enable', 'activate', 'activate-guided', 'confirm', 'rollback', 'status']
       - openssh_server_action | default('none') == 'none' or not (openssh_server_pilot | default(false) | bool)
     fail_msg: 'Use one production action at a time. Run the isolated pilot separately. Install the pinned software before prepare/enable.'
 
@@ -14,7 +14,7 @@
     quiet: true
     that: not (openssh_server_add_hybrid_kex | default(false) | bool)
     fail_msg: 'The KEX override has been retired. Preserve the existing policy; remove openssh_server_add_hybrid_kex from this invocation.'
-  when: openssh_server_action | default('none') in ['prepare', 'enable', 'activate']
+  when: openssh_server_action | default('none') in ['prepare', 'enable', 'activate', 'activate-guided']
 
 # The friendly SSH entry points can install and activate in one play. Keep
 # separate administration/recovery operations independent of the installer.
@@ -23,8 +23,8 @@
     quiet: true
     that:
       - openssh_install | bool
-      - openssh_server_action == 'activate'
-    fail_msg: 'Combined installation is only supported with guided activation.'
+      - openssh_server_action in ['activate', 'activate-guided']
+    fail_msg: 'Combined installation requires an activation action.'
   when: openssh_install_before_server | default(false) | bool
 
 - name: Inspect or provision upstream SSH software
@@ -36,7 +36,7 @@
 - name: Locate and check the already installed pinned server
   ansible.builtin.include_tasks: server_preflight.yml
   when:
-    - openssh_server_action | default('none') in ['prepare', 'enable', 'activate']
+    - openssh_server_action | default('none') in ['prepare', 'enable', 'activate', 'activate-guided']
     - not (openssh_install_before_server | default(false) | bool)
 
 - name: Manage the production SSH server explicitly

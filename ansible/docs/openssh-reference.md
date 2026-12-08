@@ -21,9 +21,10 @@ points invoke the same general `run_provision.sh` launcher:
   the server in the same play.
 
 All default to single-sudo mode, with `--check --diff` remaining unprivileged.
-The guided activation step still needs a fresh remote login and explicit
-confirmation; it does not use private user keys or modify authorization. The
-combined play reuses the software installation's validation rather than doing
+Normal activation verifies the host-key-authenticated SSH transport and
+commits or rolls back without a prompt. Optional `--guided` requests a fresh
+remote login and explicit confirmation. Neither mode uses private user keys
+or modifies authorization. The combined play reuses the software installation's validation rather than doing
 a second installed-tree preflight. Direct server actions still require an
 installed version and retain their independent validation. Pass
 `PROVISION_SINGLE_SUDO=0` to use ordinary Ansible become, with `-K` if needed.
@@ -470,8 +471,8 @@ PQC support. The desired hybrid algorithms are `mlkem768x25519-sha256` and
 authentication. A successful hybrid login does not prove that classical
 fallback is disabled. A separately trusted pilot listener and positive/negative login tests are
 useful for a new platform or release, but optional during normal activation.
-Production activation requires a fresh-login confirmation and does not deploy
-user identities.
+Production activation verifies the transport; a full external login test is
+optional in guided mode. Neither mode deploys user identities.
 
 ### Role settings
 
@@ -479,7 +480,7 @@ user identities.
 | --- | --- | --- |
 | `openssh_install` | `false` | Explicitly permit building/installing |
 | `openssh_select_client` | `true` | Manage the stable client selection after verification; false leaves it entirely unchanged |
-| `openssh_install_before_server` | `false` | Combine install/reuse and guided `activate` in one play; used by the server/all wrappers |
+| `openssh_install_before_server` | `false` | Combine install/reuse and `activate` (or `activate-guided`) in one play; used by the server/all wrappers |
 | `openssh_audit` | `false` | Detailed software inventory and full installed-tree linkage/algorithm audit |
 | `openssh_install_method` | `auto` | Reuse, approved cached archive, approved download, or signed source. |
 | `openssh_binary_artifacts` | `{}` | Exact artifact IDs mapped to reviewed SHA-256 digests and optional HTTPS URLs |
@@ -712,13 +713,24 @@ For the normal workflow use `bash provision_ssh_server.sh` (or
 `bash provision_ssh_all.sh` to select the client too). These combine software
 installation/reuse and `openssh_server_action=activate` in one play. For
 advanced administration of an installed version, use `run_provision.sh`
-with `openssh_server_action=activate`. Activation performs `enable` and then uses the standard Ansible `pause` action to
-request the exact word `confirm` after a fresh remote login. The server
-transaction helper exits before the pause; the ten-minute rollback timer
-is independent and is not reset. If the operator declines or the terminal
-is lost, confirmation is not performed. The separate commands below remain
-available. With `PROVISION_SINGLE_SUDO=1`, the guided action is one privileged
-controller invocation; `prepare` and the isolated pilot are optional.
+with `openssh_server_action=activate`. The helper performs enable, a
+credential-free transport probe, and confirmation in one locked transaction.
+It pins locally configured host public keys in a temporary root-owned trust
+file, connects directly to the actual port-22 listeners, verifies the SSH
+handshake, and checks that the server returns authentication methods. It
+expects the unauthenticated request to be rejected. No user private keys,
+agent, passwords, or MFA challenges are used. Authentication rejection may
+appear in the server logs. A probe failure restores the stock listener; the
+independent ten-minute rollback timer covers interrupted transactions.
+
+For an optional independent remote-login confirmation, run
+`bash provision_ssh_server.sh --guided` (or `bash provision_ssh_all.sh --guided`).
+The equivalent advanced action is `openssh_server_action=activate-guided`.
+It enables the server and uses Ansible's `pause` action to request the exact
+word `confirm` after a fresh remote login. The server helper exits before
+that pause and the timer remains armed. Declining or losing the terminal
+leaves rollback armed. Both modes use one foreground sudo by default;
+`prepare` and the isolated pilot are optional.
 
 Production activation preserves the existing security policy. The helper
 compares global effective authentication settings and explicitly configured
@@ -740,9 +752,11 @@ configuration is not rewritten on reuse.
 On a machine requiring public-key and keyboard-interactive authentication,
 test both stages using the ordinary client settings. A local listener check
 cannot attest to successful MFA, and provisioning does not read private user
-keys or insert temporary production authorization. Confirmation therefore
-remains separate from unattended health checks. Keep the existing SSH
-connection open and a console recovery path available. Do not enable on many
+keys or insert temporary production authorization. Automatic confirmation
+attests to local transport health and boot enablement, not external login,
+firewall reachability or MFA. Use guided mode when end-to-end login assurance
+is required. Keep the existing SSH connection open and a console recovery
+path available. Do not enable on many
 machines at once until one activation and rollback have been tested.
 
 ### 1. Prepare without changing the listener
@@ -834,7 +848,7 @@ retries failed rollback operations. Repeating `enable` does not extend the
 confirmation window. Do not concurrently modify SSH units/configuration or
 upgrade the OS while a transaction is pending.
 
-### 4. Verify from a separate client and confirm
+### 4. Verify from a separate client and confirm (manual/guided path)
 
 Use a new connection, not a reused ControlMaster. First verify ordinary SSH
 with the existing host identity and any required MFA. If the server policy
@@ -971,7 +985,7 @@ To request the full installed-tree audit (e.g. after a system library update):
 bash run_provision.sh --check --diff -e openssh_audit=true
 ```
 
-Direct production prepare and enable operations perform the cheap installed-tree
+Direct production prepare, enable and activation operations perform the cheap installed-tree
 check. Combined server setup reuses the successful installation check.
 Both retain live SSH policy/configuration and rollback validation.
 Confirmation, status and rollback do not depend on the software installer.
