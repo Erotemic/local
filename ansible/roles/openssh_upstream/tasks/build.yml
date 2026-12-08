@@ -6,6 +6,7 @@
 # package-maintainer scripts or prevent concurrent package-manager activity.
 - name: Install build dependencies without deliberate service restarts
   become: true
+  become_user: root
   ansible.builtin.apt:
     name: '{{ openssh_build_dependencies }}'
     state: present

@@ -4,6 +4,7 @@
 # the build inputs; this is not a sandbox for an untrusted builder.
 - name: Ensure root-owned installation parent exists
   become: true
+  become_user: root
   ansible.builtin.file:
     path: /opt/openssh
     state: directory
@@ -13,6 +14,7 @@
 
 - name: Prepare temporary root-owned publication directory on the destination filesystem
   become: true
+  become_user: root
   ansible.builtin.tempfile:
     state: directory
     path: /opt/openssh
@@ -21,6 +23,7 @@
 
 - name: Publish the staged installation without replacing an existing prefix
   become: true
+  become_user: root
   block:
     - name: Copy staged tree without preserving builder ownership
       ansible.builtin.command:

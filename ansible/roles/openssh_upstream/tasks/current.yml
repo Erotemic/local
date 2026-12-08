@@ -20,6 +20,7 @@
 # dangling link. Skip an unchanged link to avoid unnecessary sudo.
 - name: Point current at the successfully verified installation
   become: true
+  become_user: root
   ansible.builtin.file:
     src: '{{ openssh_prefix }}'
     path: /opt/openssh/current
@@ -52,6 +53,7 @@
 # Recheck collisions as root before writing, and avoid sudo on unchanged runs.
 - name: Apply system-wide client aliases after selecting the verified release
   become: true
+  become_user: root
   ansible.builtin.command:
     argv:
       - /usr/bin/python3

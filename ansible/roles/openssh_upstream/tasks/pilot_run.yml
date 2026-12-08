@@ -107,6 +107,7 @@
   block:
     - name: Claim an exclusive temporary server directory
       become: true
+      become_user: root
       ansible.builtin.command:
         argv: [mkdir, -m, '0755', /run/local-openssh-pilot]
       register: openssh_pilot_claim
@@ -134,6 +135,7 @@
     # actually tests algorithm policy instead of a missing authorization.
     - name: Authorize both test keys in the isolated server configuration
       become: true
+      become_user: root
       ansible.builtin.copy:
         dest: /run/local-openssh-pilot/authorized_keys
         content: "{{ (openssh_pilot_keys.results[0].content | b64decode | trim) ~ '\n' ~ (openssh_pilot_keys.results[1].content | b64decode | trim) ~ '\n' }}"
@@ -143,6 +145,7 @@
 
     - name: Generate an independent temporary hybrid server host key
       become: true
+      become_user: root
       ansible.builtin.command:
         argv: ['{{ openssh_prefix }}/bin/ssh-keygen', -q, -t, mldsa44-ed25519, -N, '', -f, /run/local-openssh-pilot/host_key]
       changed_when: true
@@ -160,6 +163,7 @@
 
     - name: Write an isolated hybrid-only server configuration
       become: true
+      become_user: root
       ansible.builtin.template:
         src: pilot_sshd_config.j2
         dest: /run/local-openssh-pilot/sshd_config
@@ -169,6 +173,7 @@
 
     - name: Validate the real daemon configuration before starting it
       become: true
+      become_user: root
       ansible.builtin.command:
         argv: ['{{ openssh_prefix }}/sbin/sshd', -t, -f, /run/local-openssh-pilot/sshd_config]
       changed_when: false
@@ -178,6 +183,7 @@
     # independent of Ansible or the controlling SSH session. No boot unit.
     - name: Start a transient loopback-only server with a two-hour lifetime
       become: true
+      become_user: root
       ansible.builtin.command:
         argv:
           - systemd-run
@@ -302,6 +308,7 @@
     # pass. Remove both disposable authorizations before handing it over.
     - name: Replace disposable authorizations with the supplied public key only
       become: true
+      become_user: root
       ansible.builtin.copy:
         dest: /run/local-openssh-pilot/authorized_keys
         content: "{{ (openssh_pilot_extra_key.content | b64decode | trim) ~ '\n' }}"
@@ -338,6 +345,7 @@
     # stop the stock ssh.service or ssh.socket. Systemd deletes RuntimeDirectory.
     - name: Stop the temporary daemon unless explicitly retained after success
       become: true
+      become_user: root
       ansible.builtin.command:
         argv: [systemctl, stop, local-openssh-pilot.service]
       register: openssh_pilot_stop
@@ -352,6 +360,7 @@
 
     - name: Remove only the temporary server directory claimed by this run
       become: true
+      become_user: root
       ansible.builtin.file:
         path: /run/local-openssh-pilot
         state: absent

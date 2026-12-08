@@ -39,6 +39,7 @@
 
 - name: Install the root-owned transaction helper after software verification
   become: true
+  become_user: root
   ansible.builtin.copy:
     src: server-control.py
     dest: /opt/openssh/server-control.py
@@ -60,6 +61,7 @@
 
 - name: Run the requested production transaction
   become: true
+  become_user: root
   ansible.builtin.command:
     argv: >-
       {{ ['/usr/bin/python3', '/opt/openssh/server-control.py', openssh_server_action] +

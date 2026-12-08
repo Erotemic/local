@@ -4,6 +4,7 @@
 # in apply mode preserve the privileged preflight against refreshed metadata.
 - name: Simulate apt dependency transaction without modifying packages
   become: '{{ not ansible_check_mode }}'
+  become_user: root
   ansible.builtin.command:
     argv: '{{ ["apt-get", "-s", "--no-install-recommends", "--no-remove", "install"] + openssh_build_dependencies }}'
   environment:

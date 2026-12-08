@@ -1,8 +1,9 @@
 #!/usr/bin/python3
 """Read-only local SSH server status, independent of Ansible.
 
-Do not run this program as root just to inspect the server. It invokes sudo
-for ss, readlink and cat only, so the normal terminal/PAM policy applies.
+ssh_status.sh invokes this server-only report with one foreground sudo.
+It reads state, units and sockets without mutating them. If run directly as
+an ordinary user, it falls back to sudo for protected reads.
 """
 import argparse
 import json

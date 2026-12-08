@@ -44,39 +44,49 @@ Jammy without replacing its system Python. The target interpreter remains
 user-local uv and download/cache Python and Ansible. It does not run `init.sh`
 or install other dotfiles.
 
-The `-K` flag is the ordinary Ansible
-option for prompting for the sudo password; it is **not** forced by the script.
-Run as your regular user, not with sudo. For interactive PAM (e.g. YubiKey),
-try `sudo -v` in the same terminal, then run `bash run_provision.sh` without
-`-K`. This only works if the existing sudo policy permits Ansible to reuse
-that authentication. The role probes become before doing privileged work.
-A cached credential can expire during a long build; the probe does not
-bypass MFA or guarantee later privileged tasks will succeed.
+The `-K` flag is the ordinary Ansible password prompt; it is not forced by
+the wrapper. Run as your regular user. For hardware-backed sudo or a policy
+that requires frequent authentication, use the local single-sudo mode:
 
-If cached authentication does not work, use the optional interactive sudo
-mode from your local terminal:
+```bash
+PROVISION_SINGLE_SUDO=1 bash run_provision.sh
+```
 
-```sh
+This prepares a uv Python/Ansible environment as your user and uses a single
+foreground sudo to launch that controller. It never invokes uv as root.
+The local play gathers facts and executes ordinary target tasks as the login
+account using Ansible's built-in `su` become plugin with Ubuntu's `runuser`
+executable. The role explicitly selects root for system tasks. Build
+workspaces, source downloads, compilation, tests, binary extraction, and
+user artifact caches remain under the original account. A pre-task checks
+the gathered user identity against sudo's original UID and name before any
+role runs. Each apply is a separate authentication, including prepare,
+enable, confirm and rollback. Ordinary `--check --diff` remains unprivileged.
+
+This is an **explicit privileged controller**: trust the checkout, its
+Ansible configuration/plugins, and the uv-installed Python and dependencies
+as you would any script you run with sudo. It is not a privilege boundary
+against someone who can modify those files. Sudo must allow launching the
+controller; runuser's PAM account/session policy must permit switching back
+to the login account. It does not change either policy, store a password,
+or install a persistent root process. Sudo may sanitize environment variables
+such as proxies. Use the ordinary mode if the root controller is not allowed.
+
+The alternative interactive askpass mode is still available:
+
+```bash
 PROVISION_INTERACTIVE_SUDO=1 bash run_provision.sh
 ```
 
-No `-K` in this mode. The wrapper exports the terminal path and selects the
-small `sudo_askpass.sh` helper. Standard Ansible passes `-H -A` to sudo, which
-uses the helper for password prompts instead of asking Ansible to provide a
-password. The helper reads the response without echoing from the original
-terminal and returns it directly to sudo; it stores no password, changes no
-sudoers or PAM settings, and runs as the regular user. PAM still decides
-whether additional authentication (e.g. YubiKey touch) is required.
-
-Ansible has a 120-second timeout per become operation in this mode (the
-local become timeout requires ansible-core 2.19 or later). The terminal and
-askpass environment is limited to this invocation. You may be prompted
-multiple times as the playbook executes privileged tasks. A PAM status message
-printed to stdout may cause Ansible to warn about junk after JSON; check the
-actual task result, and do not ignore failures. This mechanism is only for
-local interactive provisioning, not for remote or unattended runs. Normal
-`--check --diff` needs no special sudo mode. No change to the system sudo
-policy is necessary.
+Do not combine the two modes or use `-K` with either. Askpass keeps the
+controller unprivileged and directs sudo password prompts to the original
+terminal via `sudo_askpass.sh`. PAM still controls any YubiKey interaction.
+It can prompt repeatedly, because Ansible workers may not share the original
+terminal's sudo timestamp. The local become timeout is 120 seconds (requires
+ansible-core 2.19 or later). If the system permits cached sudo, `sudo -v`
+followed by the ordinary wrapper without `-K` may work, but a cached
+credential can expire during a long build. None of these modes changes the
+sudoers or PAM configuration.
 
 The wrapper uses the built-in default
 callback in YAML result format, hides skipped task/host results and shows the
@@ -121,8 +131,10 @@ A few standard Ansible concepts used here:
 - `changed_when: false` marks a probe as read-only. `check_mode: false` on such
   a probe means it is deliberately executed even in a dry run, not that the
   rest of the playbook stops honoring dry-run mode.
-- `become: true` uses sudo for a particular task. Do not escalate the whole
-  playbook; OpenSSH must be built as an ordinary user.
+- `become: true` with `become_user: root` marks a system task. In ordinary
+  mode it uses sudo. In single-sudo mode the authenticated controller runs
+  ordinary tasks as the original account and system tasks as root.
+  Never compile as root; do not invoke the playbook directly with sudo.
 - `include_tasks` runs a named task file when reached; `import_tasks` brings
   its tasks into the playbook statically. Neither runs an external program.
 
@@ -176,6 +188,7 @@ uvx --from 'ansible-core>=2.18,<2.21' ansible-playbook \
 
 `-K` prompts for the privilege escalation password; omit it for passwordless
 sudo. Do not use global `-b`/`--become`, since the source build is unprivileged.
+The local wrapper's single-sudo mode is not a remote provisioning mode.
 If Ansible is already installed, use `ansible-playbook` directly. Check mode
 uses the read-only planning path described above; it does not perform the
 build or refresh apt metadata.
@@ -638,7 +651,7 @@ bash run_provision.sh --check --diff -e openssh_server_action=prepare
 bash run_provision.sh -K -e openssh_server_action=prepare
 ```
 
-For hardware-backed sudo use `PROVISION_INTERACTIVE_SUDO=1 bash run_provision.sh`
+For hardware-backed sudo use `PROVISION_SINGLE_SUDO=1 bash run_provision.sh`
 without `-K`, as for other provisioning tasks. Check mode is a plan only; real
 production configuration validation needs root to read the host private keys.
 Install the pinned version separately with ordinary provisioning before

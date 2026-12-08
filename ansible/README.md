@@ -20,12 +20,18 @@ passwordless sudo. For interactive hardware-backed sudo (e.g. YubiKey),
 replace `bash run_provision.sh -K` with:
 
 ```bash
-PROVISION_INTERACTIVE_SUDO=1 bash run_provision.sh
+PROVISION_SINGLE_SUDO=1 bash run_provision.sh
 ```
 
-Keep any remaining arguments (e.g. `-e openssh_server_action=enable`). Do not
-combine this mode with `-K`. A dry run needs neither mode. For details see
-[the reference](docs/openssh-reference.md).
+Keep any remaining arguments (e.g. `-e openssh_server_action=enable`). This
+uses one normal foreground sudo authentication per apply invocation. The
+controller runs as root, but target tasks that download, compile, test, or
+write user artifacts run as your original login account. Only use this mode
+with a trusted checkout and uv controller environment. It requires sudo
+permission to launch the controller; it never changes sudoers or PAM.
+Do not combine it with `-K`. The older `PROVISION_INTERACTIVE_SUDO=1` askpass
+mode remains available, but may require authentication for every root task.
+A dry run needs neither mode. For details see [the reference](docs/openssh-reference.md).
 
 ## OpenSSH setup
 
@@ -219,9 +225,9 @@ bash ssh_status.sh --require-upstream
 
 The report shows the PATH-selected client, the provisioned client, the actual
 port-22 listener executable(s), the server transaction phase, the persistent
-systemd boot links and masks, and whether rollback is still armed. The server
-probes use ordinary sudo (including interactive PAM/YubiKey if required) for
-`cat`, `ss` and `readlink`; the checkout script itself runs unprivileged.
+systemd boot links and masks, and whether rollback is still armed. The client report runs unprivileged. The server report uses one ordinary
+foreground sudo invocation (including interactive PAM/YubiKey if required)
+for all protected reads. Only run the report from a trusted checkout.
 This is read-only, uses no uv/Ansible, and needs no full installed-tree audit.
 
 `CONFIRMED UPSTREAM; no automatic rollback scheduled` means the selected

@@ -16,9 +16,12 @@ bash run_provision.sh -K
 # Keep the stock PATH selection (remove only managed client aliases)
 bash run_provision.sh -K -e openssh_manage_client_links=false
 
-# Apply with interactive hardware-backed sudo (local terminal only).
-# Askpass sends sudo prompts to this terminal, without Ansible reading a password.
-# Do not combine with -K. Later privileged tasks may prompt again.
+# Apply with one foreground sudo authentication (e.g. YubiKey).
+# Only use a trusted checkout and uv environment. Builds still run as your user.
+# Do not combine with -K. No changes to sudoers or PAM.
+PROVISION_SINGLE_SUDO=1 bash run_provision.sh
+
+# Alternative: interactive askpass for each privileged task.
 PROVISION_INTERACTIVE_SUDO=1 bash run_provision.sh
 
 # Alternatively, reuse cached sudo authentication if the policy allows it.
@@ -105,6 +108,68 @@ fi
 
 printf 'Using uv: %s\n' "$(command -v "$UV")"
 "$UV" --version || exit 1
+
+# Single authentication for local provisioning. Bootstrap the controller as
+# the login user; sudo launches the already available Python environment.
+# The playbook switches ordinary tasks back to the login user with runuser.
+# This is an explicit root invocation of trusted checkout and controller code.
+if [[ "${PROVISION_SINGLE_SUDO:-0}" == 1 ]]; then
+    if [[ "${PROVISION_INTERACTIVE_SUDO:-0}" == 1 ]]; then
+        echo "Choose either single sudo or interactive askpass, not both." >&2
+        exit 1
+    fi
+    _read_only=0
+    for _arg in "$@"; do
+        case "$_arg" in
+            --check|-C|--syntax-check|--list-tasks|--list-hosts|--list-tags|--help|-h|--version)
+                _read_only=1 ;;
+            --ask-become-pass|--ask-become-pass=*|-K)
+                echo "Single sudo mode cannot be combined with -K." >&2
+                exit 1 ;;
+        esac
+        if [[ "$_arg" =~ ^-[vCDK]*K[vCDK]*$ ]]; then
+            echo "Single sudo mode cannot be combined with -K." >&2
+            exit 1
+        fi
+        if [[ "$_arg" =~ ^-[vCD]*C[vCD]*$ ]]; then
+            _read_only=1
+        fi
+    done
+fi
+
+# A dry run (or syntax/list/help request) uses the ordinary unprivileged path.
+if [[ "${PROVISION_SINGLE_SUDO:-0}" == 1 && "$_read_only" == 0 ]]; then
+    if [[ "$EUID" == 0 || ! -t 0 || ! -t 2 ]]; then
+        echo "Run single sudo mode as your regular user in a terminal." >&2
+        exit 1
+    fi
+
+    echo "Authenticating once for this local playbook; builds run as your login user."
+    "$UV" run --no-project --python 3.13 --with 'ansible-core>=2.18,<2.21' -- python -I -B -c '
+import os
+import sys
+import sysconfig
+from pathlib import Path
+
+playbook = Path(sys.argv[1]).resolve(strict=True)
+cli = Path(sysconfig.get_path("scripts")) / "ansible-playbook"
+if not cli.is_file():
+    raise SystemExit("Ansible controller executable not found in the uv environment")
+
+# Do not run uv as root or preserve arbitrary caller environment variables.
+# Keep the virtualenv Python path (resolving symlinks would lose the venv).
+os.execv("/usr/bin/sudo", [
+    "sudo", "-H", "--", "/usr/bin/env",
+    "ANSIBLE_CALLBACK_RESULT_FORMAT=yaml",
+    "ANSIBLE_DISPLAY_SKIPPED_HOSTS=false",
+    "ANSIBLE_SHOW_TASK_PATH_ON_FAILURE=true",
+    sys.executable, "-I", "-B", str(cli),
+    "-i", "localhost,", str(playbook), *sys.argv[2:],
+    "-e", "{\"provision_single_sudo\":true,\"ansible_su_exe\":\"/usr/sbin/runuser\",\"ansible_su_flags\":\"-s /bin/sh\"}",
+])
+' "$PROVISION_DPATH/provision.yml" "$@"
+    exit $?
+fi
 
 # Optional interactive sudo for machines that require hardware-backed PAM.
 # Ansible workers do not necessarily retain the controlling terminal.

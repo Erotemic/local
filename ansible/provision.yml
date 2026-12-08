@@ -1,15 +1,29 @@
 ---
 # Desired post-init state of this machine. This is the file to edit when
 # choosing additional setup roles. Keep identity/credentials in the private repo.
-# Do not use global become: only individual tasks requiring root should use it.
+# Normally, only individual system tasks use sudo. Single-sudo mode starts the
+# controller as root and runs ordinary target tasks as the original login user.
 - name: Provision the local machine
   hosts: localhost
   connection: local
   gather_facts: true
+  become: '{{ provision_single_sudo | default(false) | bool }}'
+  become_method: "{{ 'ansible.builtin.su' if provision_single_sudo | default(false) | bool else 'ansible.builtin.sudo' }}"
+  become_user: "{{ lookup('ansible.builtin.env', 'SUDO_USER') if provision_single_sudo | default(false) | bool else 'root' }}"
   vars:
     # Use Ubuntu's Python, which has the system apt bindings. uv supplies
     # Ansible on the controller; it need not supply the target interpreter.
     ansible_python_interpreter: /usr/bin/python3
+  pre_tasks:
+    - name: Verify single-sudo mode is executing ordinary tasks as the login user
+      ansible.builtin.assert:
+        quiet: true
+        that:
+          - ansible_facts.user_uid | int != 0
+          - ansible_facts.user_uid | int == lookup('ansible.builtin.env', 'SUDO_UID') | int
+          - ansible_facts.user_id == lookup('ansible.builtin.env', 'SUDO_USER')
+        fail_msg: 'Single-sudo mode could not establish the original login identity. No provisioning performed.'
+      when: provision_single_sudo | default(false) | bool
   roles:
     # Install a pinned OpenSSH alongside (not in place of) Ubuntu's version.
     # The role also supports inspection alone, and honors Ansible check mode.

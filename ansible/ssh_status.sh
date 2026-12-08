@@ -3,7 +3,7 @@ __doc__='
     Report the SSH client selected by PATH and the actual port-22 server.
     Check whether the Ansible-installed server is confirmed for future boots.
     No installation, service changes, or full software audit is performed.
-    Run as your ordinary user; sudo is used only for read-only server probes.
+    Run as your ordinary user; the server report uses one foreground sudo.
 
     Example:
         cd ~/local/ansible
@@ -35,4 +35,8 @@ else
 fi
 
 printf '\nServer side\n'
-exec /usr/bin/python3 "$_dpath/ssh_status.py" "$@"
+if [[ "$EUID" == 0 ]]; then
+    exec /usr/bin/python3 -I -B "$_dpath/ssh_status.py" "$@"
+else
+    exec /usr/bin/sudo -H -- /usr/bin/python3 -I -B "$_dpath/ssh_status.py" "$@"
+fi

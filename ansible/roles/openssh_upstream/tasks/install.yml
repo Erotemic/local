@@ -211,6 +211,7 @@
   block:
     - name: Check that Ansible can use the existing sudo policy
       become: true
+      become_user: root
       ansible.builtin.command:
         argv: [/usr/bin/id, -u]
       register: openssh_become_probe
@@ -228,13 +229,16 @@
             PROVISION_INTERACTIVE_SUDO=1 bash run_provision.sh
           Do not pass -K in this mode. It may prompt again for later tasks.
           This requires a local terminal and compatible sudo/PAM interaction.
-          Do not disable MFA or run the entire playbook as root.
+          For one foreground hardware-backed authentication, use:
+            PROVISION_SINGLE_SUDO=1 bash run_provision.sh
+          Do not disable MFA or invoke the playbook directly as root.
           No OpenSSH dependency installation or build has been started.
 
 # The apt solver is relevant only to source builds. Binary downloads must
 # have compatible installed runtime libraries; never silently change apt.
 - name: Refresh apt metadata before source dependency planning (apply only)
   become: true
+  become_user: root
   ansible.builtin.apt:
     update_cache: true
     cache_valid_time: 3600
