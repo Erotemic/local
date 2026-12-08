@@ -142,6 +142,16 @@ def parse_effective_config(text):
         # OpenSSH 10.6 prints the preferred spelling for the same policy.
         if name == 'permitrootlogin' and value == 'without-password':
             value = 'prohibit-password'
+        # Older versions print the unset scalar RevokedKeys as 'none'.
+        # Newer versions use an array and omit it when empty. Keep all
+        # actual file paths, including any multiple-file configuration.
+        if name == 'revokedkeys' and value == 'none':
+            continue
+        # Older versions append a separator even for a subsystem with no
+        # arguments. Normalize only that simple, argument-free form; do
+        # not change commands or quoted/escaped arguments.
+        if name == 'subsystem' and re.fullmatch(r'''[^\s]+ [^\s\\'"]+ ''', value):
+            value = value[:-1]
         result.setdefault(name, []).append(value)
     return result
 
