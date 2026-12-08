@@ -1,6 +1,6 @@
 ---
 # Only verified prefixes arrive here for prepare/enable, following the
-# lightweight installed-tree preflight. Server actions bypass software provisioning.
+# lightweight installed-tree preflight or installation in this same play.
 - name: Explain the production SSH transition
   ansible.builtin.debug:
     msg: |-
@@ -17,7 +17,7 @@
       activate: enable, then wait for explicit confirmation after a fresh port-22 login.
       confirm: only after a fresh port-22 login; keep the new daemon at boot.
       rollback: restore original stock service/socket activation.
-      Ordinary provisioning does not change the selected server.
+      Server activation is explicit; the ordinary client-only workflow does not change it.
       {% if ansible_check_mode %}
       No root changes, keys, unit activation or production config validation in check mode.
       {% endif %}

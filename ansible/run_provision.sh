@@ -1,79 +1,14 @@
 #!/usr/bin/env bash
 __doc__='
-Run as your regular user, with or without init.sh. Requires system Python
-and sudo for privileged changes. Installs user-local uv if needed.
-This is the local machine setup entry point, not a fleet provisioner.
-A first dry run may bootstrap uv, Python and Ansible in your user environment.
+    General local Ansible provisioning entry point.
 
-cd ~/local/ansible
+    For SSH setup, prefer provision_ssh_client.sh, provision_ssh_server.sh,
+    or provision_ssh_all.sh. See README.md and docs/openssh-reference.md.
 
-# Dry run (no sudo password needed for the OpenSSH role)
-bash run_provision.sh --check --diff
-
-# Apply (prompt for the sudo password); also select the system-wide client
-bash run_provision.sh -K
-
-# Keep the stock PATH selection (remove only managed client aliases)
-bash run_provision.sh -K -e openssh_manage_client_links=false
-
-# Apply with one foreground sudo authentication (e.g. YubiKey).
-# Only use a trusted checkout and uv environment. Builds still run as your user.
-# Do not combine with -K. No changes to sudoers or PAM.
-PROVISION_SINGLE_SUDO=1 bash run_provision.sh
-
-# Alternative: interactive askpass for each privileged task.
-PROVISION_INTERACTIVE_SUDO=1 bash run_provision.sh
-
-# Alternatively, reuse cached sudo authentication if the policy allows it.
-sudo -v
-bash run_provision.sh
-
-# Allow more time for a very slow build or connection.
-bash run_provision.sh -K -e openssh_build_timeout_seconds=21600
-
-# Apply if sudo is passwordless
-bash run_provision.sh
-
-# More diagnostics: full installed-tree audit and package inventory
-bash run_provision.sh --check --diff -e openssh_audit=true
-
-# Read-only inventory without installation
-bash run_provision.sh -e openssh_install=false
-
-# Require a reviewed compatible binary; never compile
-bash run_provision.sh -K -e openssh_install_method=binary
-
-# Build/export a fresh binary even if the installation already exists
-bash run_provision.sh -K -e openssh_export_binary=true
-
-# Test the installed SSH server on loopback, then automatically stop it
-bash run_provision.sh -K -e openssh_server_pilot=true
-
-# Install the pinned version first with the ordinary apply command above.
-# Server actions never install software or change client selection.
-# Prepare the normal port-22 daemon; preserve the running stock service.
-bash run_provision.sh -K -e openssh_server_action=prepare
-
-# Guided activation: test a fresh remote login, then type confirm at the prompt.
-# One sudo authentication with PROVISION_SINGLE_SUDO=1; no separate prepare needed.
-PROVISION_SINGLE_SUDO=1 bash run_provision.sh -e openssh_server_action=activate
-
-# Optional: require hybrid readiness without changing existing policy.
-PROVISION_SINGLE_SUDO=1 bash run_provision.sh \
-    -e openssh_server_action=activate -e openssh_server_require_hybrid=true
-
-# Cut over with automatic rollback in 10 minutes. Keep the old session open.
-bash run_provision.sh -K -e openssh_server_action=enable
-
-# ONLY after a fresh remote login to port 22 succeeds:
-bash run_provision.sh -K -e openssh_server_action=confirm
-
-# Inspect or restore the distribution daemon (no software build needed).
-bash run_provision.sh -K -e openssh_server_action=status
-bash run_provision.sh -K -e openssh_server_action=rollback
-
-# Prepare a new release pin (change the example version as appropriate)
-bash openssh_release_pin.sh 10.6p2
+    Example:
+        bash run_provision.sh --check --diff
+        bash run_provision.sh -K
+        PROVISION_SINGLE_SUDO=1 bash run_provision.sh
 '
 
 # Use this checkout when run as a script, or ~/local when pasted in a shell.

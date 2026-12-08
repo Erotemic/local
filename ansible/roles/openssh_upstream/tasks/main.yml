@@ -16,13 +16,28 @@
     fail_msg: 'The KEX override has been retired. Preserve the existing policy; remove openssh_server_add_hybrid_kex from this invocation.'
   when: openssh_server_action | default('none') in ['prepare', 'enable', 'activate']
 
+# The friendly SSH entry points can install and activate in one play. Keep
+# separate administration/recovery operations independent of the installer.
+- name: Require an installation when combining provisioning and activation
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - openssh_install | bool
+      - openssh_server_action == 'activate'
+    fail_msg: 'Combined installation is only supported with guided activation.'
+  when: openssh_install_before_server | default(false) | bool
+
 - name: Inspect or provision upstream SSH software
   ansible.builtin.include_tasks: software.yml
-  when: openssh_server_action | default('none') == 'none'
+  when: >-
+    openssh_server_action | default('none') == 'none' or
+    openssh_install_before_server | default(false) | bool
 
 - name: Locate and check the already installed pinned server
   ansible.builtin.include_tasks: server_preflight.yml
-  when: openssh_server_action | default('none') in ['prepare', 'enable', 'activate']
+  when:
+    - openssh_server_action | default('none') in ['prepare', 'enable', 'activate']
+    - not (openssh_install_before_server | default(false) | bool)
 
 - name: Manage the production SSH server explicitly
   ansible.builtin.include_tasks: server.yml

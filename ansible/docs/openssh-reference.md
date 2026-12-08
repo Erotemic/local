@@ -10,6 +10,26 @@ private hostnames, authorization relationships, or machine-specific reports.
 
 ## Normal local setup
 
+The short [README](../README.md) is the normal workflow. The three SSH entry
+points invoke the same general `run_provision.sh` launcher:
+
+- `provision_ssh_client.sh`: install/reuse and select the client only.
+- `provision_ssh_server.sh`: install/reuse, then activate and confirm the
+  server in the same play, without inspecting or changing client aliases or
+  `/opt/openssh/current`.
+- `provision_ssh_all.sh`: install/reuse once, select the client, and activate
+  the server in the same play.
+
+All default to single-sudo mode, with `--check --diff` remaining unprivileged.
+The guided activation step still needs a fresh remote login and explicit
+confirmation; it does not use private user keys or modify authorization. The
+combined play reuses the software installation's validation rather than doing
+a second installed-tree preflight. Direct server actions still require an
+installed version and retain their independent validation. Pass
+`PROVISION_SINGLE_SUDO=0` to use ordinary Ansible become, with `-K` if needed.
+The wrappers accept Ansible arguments; use the general entry point below for
+arbitrary server operations and recovery rather than overriding wrapper modes.
+
 On a supported Ubuntu machine with system Python and sudo access, after
 cloning the repository (`init.sh` is optional):
 
@@ -448,16 +468,18 @@ Look for `kex: algorithm:`, `kex: host key algorithm:`, `signing using`, and
 PQC support. The desired hybrid algorithms are `mlkem768x25519-sha256` and
 `ssh-mldsa44-ed25519`. A hybrid key exchange does not prove hybrid host or user
 authentication. A successful hybrid login does not prove that classical
-fallback is disabled. A separately trusted pilot listener, positive/negative
-login tests, agent compatibility and normal SSH workflow tests are required
-before any primary daemon cutover. Production activation is a separate
-explicit operation, and does not deploy user identities.
+fallback is disabled. A separately trusted pilot listener and positive/negative login tests are
+useful for a new platform or release, but optional during normal activation.
+Production activation requires a fresh-login confirmation and does not deploy
+user identities.
 
 ### Role settings
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `openssh_install` | `false` | Explicitly permit building/installing |
+| `openssh_select_client` | `true` | Manage the stable client selection after verification; false leaves it entirely unchanged |
+| `openssh_install_before_server` | `false` | Combine install/reuse and guided `activate` in one play; used by the server/all wrappers |
 | `openssh_audit` | `false` | Detailed software inventory and full installed-tree linkage/algorithm audit |
 | `openssh_install_method` | `auto` | Reuse, approved cached archive, approved download, or signed source. |
 | `openssh_binary_artifacts` | `{}` | Exact artifact IDs mapped to reviewed SHA-256 digests and optional HTTPS URLs |
@@ -481,8 +503,9 @@ not claimed to be bit-for-bit reproducible across distribution versions.
 
 ### Stable client path
 
-Every successful installation run, including reuse of an existing verified
-prefix, manages `/opt/openssh/current` as a root-owned symbolic link. No link
+Every successful client-selection run, including reuse of an existing verified
+prefix, manages `/opt/openssh/current` as a root-owned symbolic link.
+Server-only setup leaves that path and all client aliases unchanged. No link
 is changed until the requested installed tree has passed verification.
 Inspection-only runs never change it; `--check --diff` reports the intended
 selection without sudo. An unexpected file, directory, or unmanaged link at
@@ -519,6 +542,57 @@ run provisioning again; the old installed tree must still pass verification.
 Remove a versioned prefix only after confirming no process or configuration
 uses it; there is no automatic deletion or daemon switch during ordinary
 software provisioning. See Production server activation below.
+
+### Install or generate a hybrid user identity
+
+Use your existing private
+identity provisioning if you already have one. Keep the working private key
+in `~/.ssh`, mode 0600, and the public key mode 0644. Do not generate a new
+identity over an existing one. For a *new* identity, for example:
+
+```bash
+mkdir -p ~/.ssh
+chmod 700 ~/.ssh
+/opt/openssh/current/bin/ssh-keygen -t mldsa44-ed25519 \
+    -f ~/.ssh/id_mldsa44_ed25519
+```
+
+Add the identity to the relevant existing host configuration in `~/.ssh/config`:
+
+```sshconfig
+Host server.example
+    IdentityFile ~/.ssh/id_mldsa44_ed25519
+```
+
+Replace the example alias and filename with your own. Retain the classical
+identities required by older servers. Ordinary `ssh server.example` should
+continue working. Use `ssh -vvv -o ControlPath=none server.example true` to
+inspect actual negotiated algorithms; `ssh -Q` only reports capabilities.
+
+### Running SSH agents
+
+Client selection changes the executable found on PATH, not a running agent.
+A desktop agent or older OpenSSH agent may list a hybrid key yet refuse to
+sign. Diagnose the socket/process and actual signature support with:
+
+```sh
+echo "$SSH_AUTH_SOCK"
+pgrep -a -u "$(id -u)" ssh-agent
+ssh-add -T ~/.ssh/id_mldsa44_ed25519.pub
+```
+
+Use your real public key path. A temporary fresh agent in this shell is
+independent of the previous one:
+
+```sh
+eval "$(/opt/openssh/current/bin/ssh-agent -s)"
+ssh-add ~/.ssh/id_mldsa44_ed25519
+ssh-add -T ~/.ssh/id_mldsa44_ed25519.pub
+readlink -f "/proc/$SSH_AGENT_PID/exe"
+```
+
+This does not kill the previous agent or change how the desktop starts one.
+For a direct-key diagnostic, `ssh -o IdentityAgent=none` bypasses the agent.
 
 ## Private repository integration
 
@@ -634,8 +708,11 @@ its credentials or configuration.
 
 ## Production server activation (explicit opt-in)
 
-For the normal interactive workflow, use `openssh_server_action=activate`.
-It performs `enable` and then uses the standard Ansible `pause` action to
+For the normal workflow use `bash provision_ssh_server.sh` (or
+`bash provision_ssh_all.sh` to select the client too). These combine software
+installation/reuse and `openssh_server_action=activate` in one play. For
+advanced administration of an installed version, use `run_provision.sh`
+with `openssh_server_action=activate`. Activation performs `enable` and then uses the standard Ansible `pause` action to
 request the exact word `confirm` after a fresh remote login. The server
 transaction helper exits before the pause; the ten-minute rollback timer
 is independent and is not reset. If the operator declines or the terminal
@@ -771,7 +848,7 @@ excluded by the existing policy.
 /opt/openssh/current/bin/ssh -o ControlMaster=no -o ControlPath=none server.example 'hostname; id'
 
 # KEY and TRUST refer to your private client files.
-# Follow the client/server setup in ../README.md to set both and pin the host key.
+# Set KEY to your private identity and TRUST to the file pinned in step 2.
 # TRUST contains a single line, `server.example <type> <public-key>`.
 /opt/openssh/current/bin/ssh -vvv -p 22 \
     -o ControlPath=none -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none \
@@ -800,6 +877,38 @@ exclusive, during migration. New clients may still prefer
 known classical host keys or their existing user identities. Set strict
 per-host algorithm options and trust the persistent hybrid host key in your
 private client config when ready; do not globally break older hosts.
+
+### Independent status and persistence checks
+
+From the ordinary login shell, inspect both client and server independently
+of Ansible:
+
+```bash
+bash ssh_status.sh
+bash ssh_status.sh --require-upstream
+```
+
+The report shows the PATH-selected client, the provisioned client, the actual
+port-22 listener executable(s), the server transaction phase, the persistent
+systemd boot links and masks, and whether rollback is still armed. The client report runs unprivileged. The server report uses one ordinary
+foreground sudo invocation (including interactive PAM/YubiKey if required)
+for all protected reads. Only run the report from a trusted checkout.
+This is read-only, uses no uv/Ansible, and needs no full installed-tree audit.
+
+`CONFIRMED UPSTREAM; no automatic rollback scheduled` means the selected
+versioned daemon owns every port-22 listener, the activation is confirmed,
+the dedicated service is enabled persistently, stock service/socket masks
+are persistent, and the rollback timer is inactive and disabled. The
+`--require-upstream` option exits nonzero if any of those checks fail.
+On a client-only machine, the ordinary report can show distribution SSH
+or no server without requiring the upstream server to be enabled.
+
+Check the report after confirmation, and repeat it after an actual reboot
+or after the original rollback interval has passed. The boot time in the
+report helps distinguish those observations. A pre-reboot status is a
+prediction from current systemd and transaction state, not proof of future
+boot success. Verify a fresh remote SSH login separately. The PATH report
+reflects executable lookup, not aliases, shell functions or an SSH agent.
 
 ### Inspect, reload, or restore
 
@@ -839,3 +948,36 @@ Unit and transaction logic has mocked tests in
 Python: `python3 -m unittest discover -s roles/openssh_upstream/tests -v`.
 These are not real systemd/Ubuntu SSH integration tests. Verify on a single
 locally recoverable machine first.
+
+## Performance and validation
+
+A new source installation downloads and authenticates source, builds, runs
+unit tests, validates staging, publishes and validates the installed tree.
+That work is necessary once per release/platform. Prefer a reviewed binary
+archive if another compatible machine has already built it.
+
+Reusing a published installation checks its build record, file types,
+ownership, modes and client version in a single read-only host-side operation.
+It does not re-hash each executable or rerun all linkage/algorithm queries.
+Detailed package/algorithm inventory is opt-in. To run it without installation:
+
+```bash
+bash run_provision.sh -e openssh_install=false
+```
+
+To request the full installed-tree audit (e.g. after a system library update):
+
+```bash
+bash run_provision.sh --check --diff -e openssh_audit=true
+```
+
+Direct production prepare and enable operations perform the cheap installed-tree
+check. Combined server setup reuses the successful installation check.
+Both retain live SSH policy/configuration and rollback validation.
+Confirmation, status and rollback do not depend on the software installer.
+The transaction deliberately syncs disk state at cutover/confirmation to
+preserve reboot recovery; storage I/O can still delay those steps.
+
+For slow initial builds, inspect the build directory printed by the playbook
+and follow `progress.log` and the current phase log. The default build timeout
+is two hours; override with `-e openssh_build_timeout_seconds=21600` if needed.

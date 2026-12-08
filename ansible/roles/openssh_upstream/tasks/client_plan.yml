@@ -1,0 +1,37 @@
+---
+# Reserve one stable client path. Inspect before doing expensive work; a
+# regular file, directory or unexpected link at this location is not ours
+# to replace. Old managed version directories are never deleted.
+- name: Inspect the stable OpenSSH selection before provisioning
+  ansible.builtin.stat:
+    path: /opt/openssh/current
+    follow: false
+    get_checksum: false
+  register: openssh_current_stat
+
+- name: Refuse to replace an unexpected current path
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - openssh_current_stat.stat.islnk | default(false)
+      - openssh_current_stat.stat.uid | default(-1) == 0
+      - openssh_current_stat.stat.lnk_source | default('') is match('^/opt/openssh/[0-9]+[.][0-9]+p[0-9]+(-ubuntu(22[.]04|24[.]04)-(amd64|arm64|armhf))?$')
+    fail_msg: '/opt/openssh/current exists but is not a root-owned link to a versioned OpenSSH installation. Inspect it manually; nothing will replace it.'
+  when: openssh_current_stat.stat.exists
+
+# Plan the system-wide client aliases before any privileged work or build.
+# One read-only command avoids seven separate Ansible stat tasks.
+- name: Check system-wide client aliases without changing them
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/client-links.py') }}"
+      - "{{ 'enable' if openssh_manage_client_links | default(true) | bool else 'disable' }}"
+  register: openssh_client_link_plan
+  changed_when: false
+  check_mode: false
+
+- name: Report planned client alias changes
+  ansible.builtin.debug:
+    msg: '{{ openssh_client_link_plan.stdout | from_json }}'
