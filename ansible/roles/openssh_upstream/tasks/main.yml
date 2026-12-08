@@ -9,6 +9,13 @@
       - openssh_server_action | default('none') == 'none' or not (openssh_server_pilot | default(false) | bool)
     fail_msg: 'Use one production action at a time. Run the isolated pilot separately. Install the pinned software before prepare/enable.'
 
+- name: Reject the retired KEX policy override
+  ansible.builtin.assert:
+    quiet: true
+    that: not (openssh_server_add_hybrid_kex | default(false) | bool)
+    fail_msg: 'The KEX override has been retired. Preserve the existing policy; remove openssh_server_add_hybrid_kex from this invocation.'
+  when: openssh_server_action | default('none') in ['prepare', 'enable', 'activate']
+
 - name: Inspect or provision upstream SSH software
   ansible.builtin.include_tasks: software.yml
   when: openssh_server_action | default('none') == 'none'

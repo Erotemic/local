@@ -32,6 +32,17 @@ HELPER = '/opt/openssh/server-control.py'
 MARK = '# Managed by local/ansible openssh_upstream\n'
 HYBRID = 'ssh-mldsa44-ed25519'
 KEX = 'mlkem768x25519-sha256'
+# Explicit restrictions must survive the change of implementation. Unset
+# directives keep their normal upstream defaults, which can evolve.
+ALGORITHM_POLICY = {
+    'kexalgorithms', 'ciphers', 'macs', 'hostkeyalgorithms',
+    'pubkeyacceptedalgorithms', 'hostbasedacceptedalgorithms',
+    'casignaturealgorithms',
+}
+ALGORITHM_ALIASES = {
+    'pubkeyacceptedkeytypes': 'pubkeyacceptedalgorithms',
+    'hostbasedacceptedkeytypes': 'hostbasedacceptedalgorithms',
+}
 PREFIX_RE = re.compile(r'/opt/openssh/\d+\.\d+p\d+-ubuntu(?:22\.04|24\.04)-(?:amd64|arm64|armhf)')
 
 
@@ -122,11 +133,50 @@ def load():
 def effective(binary, config):
     # -t verifies actual private host keys as well as the syntax. -T exposes
     # the global effective policy; Match-specific behavior still needs testing.
-    run(binary, '-t', '-f', config)
+    trace = run(binary, '-ddd', '-t', '-f', config)
+    # -d overrides the daemon's reported LogLevel. Keep the effective-policy
+    # dump separate and free of debug flags so comparison uses real settings.
     p = run(binary, '-T', '-f', config)
     require(not re.search(r'unsupported option|bad configuration option', p.stderr, re.I),
             f'Unsupported configuration: {p.stderr}')
-    return parse_effective_config(p.stdout), p.stdout
+    # The daemon reports the active directives it reads, including Include
+    # files. Reuse this existing configuration probe rather than trying to
+    # implement a second sshd_config parser. Do not print its debug output.
+    return parse_effective_config(p.stdout), p.stdout, configured_algorithms(trace.stderr)
+
+
+def configured_algorithms(debug_output):
+    names = re.findall(r'^debug3: .*?:\d+ setting (\S+)', debug_output, re.M)
+    names = {ALGORITHM_ALIASES.get(name.lower(), name.lower()) for name in names}
+    return names & ALGORITHM_POLICY
+
+
+def report_hybrid_policy(config, require_hybrid=False):
+    missing = []
+    for name, alg in [('kexalgorithms', KEX), ('hostkeyalgorithms', HYBRID),
+                      ('pubkeyacceptedalgorithms', HYBRID)]:
+        allowed = ','.join(config.get(name, [])).split(',')
+        if alg not in allowed:
+            missing.append(f'{name}: {alg} is not permitted by effective configuration')
+            print(f'WARNING: {missing[-1]}. Allowed: {",".join(allowed)}')
+    if config.get('pubkeyauthentication') != ['yes']:
+        missing.append('public-key authentication is not enabled')
+        print(f'WARNING: {missing[-1]}')
+    if missing:
+        print('Hybrid readiness: limited by existing policy; no explicit policy overrides added.')
+    else:
+        print('Hybrid readiness: target KEX, host-key and user-key algorithms permitted (not a login test).')
+    require(not require_hybrid or not missing,
+            'Required hybrid readiness is not satisfied: ' + '; '.join(missing))
+
+
+def refuse_legacy_kex_override():
+    # The earlier optional KEX extension must not silently survive a new
+    # policy-preserving activation. Do not rewrite an already-live config.
+    if CONF.exists():
+        require(not re.search(r'^\s*KexAlgorithms\s+', CONF.read_text(), re.I | re.M),
+                'The existing managed wrapper overrides KexAlgorithms. '
+                'Roll back to stock SSH before activating with preserved policy.')
 
 
 def parse_effective_config(text):
@@ -249,14 +299,14 @@ permituserrc maxauthtries maxsessions clientaliveinterval clientalivecountmax
 loglevel usedns subsystem acceptenv'''.split()
 
 
-def stage(prefix, allow_add_hybrid_kex=False):
+def stage(prefix, require_hybrid=False):
     require(PREFIX_RE.fullmatch(prefix), f'Not a versioned provisioned prefix: {prefix}')
     require(not active(SERVICE) and not active(TIMER), 'Unexpected active managed unit; inspect manually.')
     secure_dir(CONF_DIR, 0o755)
     stock = stock_snapshot()
     # On a socket-only machine Ubuntu may not yet have created /run/sshd.
     secure_dir(Path('/run/sshd'), 0o755)
-    old, old_text = effective('/usr/sbin/sshd', STOCK_CONF)
+    old, old_text, old_configured = effective('/usr/sbin/sshd', STOCK_CONF)
     require(old.get('port') == ['22'], 'This transition supports the standard port 22 only.')
     keys = [Path(x) for x in old.get('hostkey', []) if Path(x).is_file()]
     require(keys and all(p.is_absolute() and not re.search(r'\s', str(p)) for p in keys),
@@ -270,37 +320,31 @@ def stage(prefix, allow_add_hybrid_kex=False):
               f'Include {STOCK_CONF}\n')
     changed |= managed_write(CONF, config)
     binary = f'{prefix}/sbin/sshd'
-    new, new_text = effective(binary, CONF)
-    # An explicit legacy KEX allowlist may exclude the new hybrid. Never
-    # change it silently. An authorized operator may add just this one
-    # algorithm in the upstream-only wrapper, keeping the existing order.
-    kex = ','.join(new.get('kexalgorithms', [])).split(',')
-    if KEX not in kex:
-        require(allow_add_hybrid_kex,
-                f'Production policy does not allow {KEX} in kexalgorithms.\n'
-                f'Effective upstream KEX: {",".join(kex)}\n'
-                'Review the existing KexAlgorithms policy. If authorized to add '
-                'the hybrid algorithm, use openssh_server_add_hybrid_kex=true.')
-        require(all(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9@._-]*', alg) for alg in kex),
-                'Cannot safely extend the effective KEX list; review configuration.')
-        expected_kex = [KEX] + kex
-        print('Explicit upstream-only KEX extension: ' + ','.join(expected_kex))
-        changed |= managed_write(CONF, 'KexAlgorithms ' + ','.join(expected_kex) + '\n' + config)
-        new, new_text = effective(binary, CONF)
-        require(','.join(new.get('kexalgorithms', [])).split(',') == expected_kex,
-                'Upstream KEX policy did not retain the exact approved extension.')
+    new, new_text, new_configured = effective(binary, CONF)
+    # If an explicit stock restriction disappeared, an Include may have been
+    # resolved differently by the upstream daemon. Refuse rather than guess.
+    require(old_configured <= new_configured,
+            'Explicit algorithm directives missing from upstream configuration: ' +
+            ', '.join(sorted(old_configured - new_configured)))
     differences = [
         f'{name}: stock={old.get(name)}, upstream={new.get(name)}'
         for name in POLICY
         if sorted(old.get(name, [])) != sorted(new.get(name, []))
     ]
+    # Unlike sets, algorithm lists have preference order. Keep explicitly
+    # configured effective lists exactly, even if they are classical-only.
+    differences += [
+        f'{name}: stock={old.get(name)}, upstream={new.get(name)}'
+        for name in sorted(old_configured | new_configured)
+        if not old.get(name) or old.get(name) != new.get(name)
+    ]
+    if old.get('usepam') == ['yes'] and new.get('pamservicename') != old.get('pamservicename', ['sshd']):
+        differences.append(f'pamservicename: stock={old.get("pamservicename", ["sshd"])}, '
+                           f'upstream={new.get("pamservicename")}')
     require(not differences, 'Production policy differs for:\n  ' +
             '\n  '.join(differences) + '\nReview configuration.')
     require(all(str(k) in new.get('hostkey', []) for k in keys), 'New daemon does not retain all host keys.')
-    for name, alg in [('kexalgorithms', KEX), ('hostkeyalgorithms', HYBRID), ('pubkeyacceptedalgorithms', HYBRID)]:
-        require(alg in ','.join(new.get(name, [])).split(','),
-                f'Production policy does not allow {alg} in {name}; review your existing configuration.')
-    require(new.get('pubkeyauthentication') == ['yes'], 'Production public-key authentication is not enabled.')
+    report_hybrid_policy(new, require_hybrid=require_hybrid)
     print('Global effective configuration diff (review before enabling):')
     print(''.join(difflib.unified_diff(old_text.splitlines(True), new_text.splitlines(True),
                                     fromfile='Ubuntu', tofile='upstream')))
@@ -414,13 +458,17 @@ def restore(state):
     print('CHANGED: restored the original Ubuntu SSH service/socket.')
 
 
-def enable(prefix, state, allow_add_hybrid_kex=False):
+def enable(prefix, state, require_hybrid=False):
     if state:
+        refuse_legacy_kex_override()
         require(state['prefix'] == prefix, 'A different server release is selected; rollback first.')
         require(listening(prefix), 'Selected upstream server is not listening; rollback or investigate.')
+        if require_hybrid:
+            config, _, _ = effective(f'{prefix}/sbin/sshd', CONF)
+            report_hybrid_policy(config, require_hybrid=True)
         print('Already selected; not resetting the confirmation timer.')
         return status(state)
-    stock = stage(prefix, allow_add_hybrid_kex=allow_add_hybrid_kex)
+    stock = stage(prefix, require_hybrid=require_hybrid)
     require(not active(SERVICE) and not active(TIMER), 'Unexpected active managed unit; inspect manually.')
     state = {'schema': 1, 'phase': 'pending', 'prefix': prefix, 'stock': stock}
     save(state)
@@ -453,28 +501,33 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['prepare', 'enable', 'confirm', 'rollback', 'rollback-if-pending', 'status'])
     parser.add_argument('prefix', nargs='?')
-    parser.add_argument('--allow-add-hybrid-kex', action='store_true',
-                        help='Explicitly permit adding only ML-KEM hybrid KEX to the upstream wrapper')
+    parser.add_argument('--require-hybrid', action='store_true',
+                        help='Require target hybrid readiness without changing policy')
     args = parser.parse_args()
     require(os.geteuid() == 0, 'Run via the Ansible role or sudo the installed helper.')
     require(bool(args.prefix) == (args.action in ('prepare', 'enable')), 'Only prepare/enable take a versioned prefix.')
-    require(not args.allow_add_hybrid_kex or args.action in ('prepare', 'enable'),
-            'The KEX extension is only valid for prepare/enable.')
+    require(not args.require_hybrid or args.action in ('prepare', 'enable'),
+            'Hybrid readiness validation is only valid for prepare/enable.')
     secure_dir(STATE_DIR, 0o700)
     with (STATE_DIR / 'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = load()
         if args.action == 'prepare':
             if state:
+                refuse_legacy_kex_override()
                 require(state['prefix'] == args.prefix, 'A different server release is selected; rollback first.')
+                if args.require_hybrid:
+                    config, _, _ = effective(f'{args.prefix}/sbin/sshd', CONF)
+                    report_hybrid_policy(config, require_hybrid=True)
                 status(state)
             else:
-                stage(args.prefix, allow_add_hybrid_kex=args.allow_add_hybrid_kex)
+                stage(args.prefix, require_hybrid=args.require_hybrid)
                 print('Prepared only: the stock SSH listener remains unchanged.')
         elif args.action == 'enable':
-            enable(args.prefix, state, allow_add_hybrid_kex=args.allow_add_hybrid_kex)
+            enable(args.prefix, state, require_hybrid=args.require_hybrid)
         elif args.action == 'confirm':
             require(state is not None, 'No production activation to confirm.')
+            refuse_legacy_kex_override()
             require(listening(state['prefix']), 'Upstream daemon not listening; do not confirm.')
             if state['phase'] == 'pending':
                 require(ctl('is-enabled', '--quiet', SERVICE, check=False).returncode == 0,

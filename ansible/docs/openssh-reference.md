@@ -643,24 +643,30 @@ is lost, confirmation is not performed. The separate commands below remain
 available. With `PROVISION_SINGLE_SUDO=1`, the guided action is one privileged
 controller invocation; `prepare` and the isolated pilot are optional.
 
-If the effective upstream KEX list lacks ML-KEM, validation fails by default
-and prints the list. `openssh_server_add_hybrid_kex=true` is an explicit
-authorization to prepend only `mlkem768x25519-sha256` to that effective list.
-The generated upstream-only configuration takes precedence over the included
-stock KEX directive; future changes to that directive must be reviewed against
-this explicit list. The distro config is not edited. The helper validates the
-exact resulting list and all existing security-sensitive policy checks before
-arming rollback or changing either listener. It does not change host-key or
-user-signature allowlists. If the new server is already selected, activate
-retains its existing configuration rather than rewriting a live daemon.
+Production activation preserves the existing security policy. The helper
+compares global effective authentication settings and explicitly configured
+algorithm lists (including order) from both daemons. It uses the daemons'
+existing configuration-test invocations and their debug traces to identify
+explicit directives, including those in Include files. Algorithm defaults
+that are not explicitly configured may evolve with OpenSSH. If an explicit
+list resolves differently under the new version, activation stops for review.
+The PAM service name must also remain the same when PAM is enabled.
 
+Missing ML-KEM or hybrid signature algorithms are warnings by default, not
+installation or activation failures. The optional
+`openssh_server_require_hybrid=true` requires the three target algorithms to
+be permitted and public-key authentication enabled, without changing policy.
+The prior `openssh_server_add_hybrid_kex` override is retired. If a previous
+activation used that override, roll back before reactivating; live managed
+configuration is not rewritten on reuse.
 
-After the isolated pilot and a cross-machine login using your actual hybrid
-identity succeed, use this operation to make the verified upstream daemon
-serve the normal port 22. The existing SSH connection should stay open; keep
-console access available on the first machine. Do not enable on many machines
-at once until one activation and rollback have been tested. No private keys
-or per-machine identity choices belong in this public repo.
+On a machine requiring public-key and keyboard-interactive authentication,
+test both stages using the ordinary client settings. A local listener check
+cannot attest to successful MFA, and provisioning does not read private user
+keys or insert temporary production authorization. Confirmation therefore
+remains separate from unattended health checks. Keep the existing SSH
+connection open and a console recovery path available. Do not enable on many
+machines at once until one activation and rollback have been tested.
 
 ### 1. Prepare without changing the listener
 
@@ -691,16 +697,18 @@ supports standard port 22 and distribution service/socket units. It refuses
 custom ExecStart, nonempty SSHD_OPTS, custom systemd service/socket overrides
 (other than recognized Ubuntu-generated socket settings and the old stock
 socket dependency), unusual boot states, global security-sensitive policy
-mismatches and explicit algorithm policies that exclude hybrid algorithms.
+mismatches and changed effective values of explicitly configured algorithm lists.
+Policies excluding hybrid algorithms are reported, not overridden.
 A real login still needs to establish Match-specific settings, PAM behavior,
 access-control rules, forwarding and any custom subsystems. Existing SFTP
 subsystem paths remain as configured. Host-key paths are captured during
 prepare; if rotating/removing old host keys, review and re-prepare the wrapper.
 
-### 2. Authorize your actual key and pin the host identity before cutover
+### 2. (Optional) Authorize a hybrid key and pin the hybrid host identity before cutover
 
-On the client, make sure the desired hybrid public key is in the **real**
-authorization file (the pilot used a disposable separate file). With standard
+The existing authorization policy remains valid. For a hybrid login, if
+authorized to add an identity, make sure the desired hybrid public key is in
+the **real** authorization file (the pilot used a disposable separate file). With standard
 `~/.ssh/authorized_keys`, use `ssh-copy-id -i /path/to/your-hybrid-key.pub host`
 over the existing trusted SSH connection. Otherwise follow your existing
 private identity management or configured AuthorizedKeysCommand. Do not copy
@@ -752,12 +760,15 @@ upgrade the OS while a transaction is pending.
 ### 4. Verify from a separate client and confirm
 
 Use a new connection, not a reused ControlMaster. First verify ordinary SSH
-with the existing host identity. Then explicitly require hybrid KEX, host
-and user authentication, using the prepared host key pinned in a separate
-known-hosts file. Example using `server.example` and a locally held hybrid identity:
+with the existing host identity and any required MFA. If the server policy
+permits the target hybrid algorithms, optionally test hybrid KEX, host and
+user authentication, using the prepared host key pinned in a separate
+known-hosts file. The strict hybrid example below assumes a public-key-only
+login; omit BatchMode for interactive MFA and do not force algorithms
+excluded by the existing policy.
 
 ```sh
-/opt/openssh/current/bin/ssh -o ControlPath=none -o BatchMode=yes server.example 'hostname; id'
+/opt/openssh/current/bin/ssh -o ControlMaster=no -o ControlPath=none server.example 'hostname; id'
 
 # KEY and TRUST refer to your private client files.
 # Follow the client/server setup in ../README.md to set both and pin the host key.
@@ -784,8 +795,8 @@ bash run_provision.sh -K -e openssh_server_action=confirm
 
 This commits the transaction and disarms rollback. Confirmation checks the
 listener and boot enablement; it cannot independently attest to your external
-login, so do not run it until you have verified access. The hybrid algorithms
-are available, not exclusive, during migration. New clients may still prefer
+login, so do not run it until you have verified access. Where the existing policy allows them, hybrid algorithms are available, not
+exclusive, during migration. New clients may still prefer
 known classical host keys or their existing user identities. Set strict
 per-host algorithm options and trust the persistent hybrid host key in your
 private client config when ready; do not globally break older hosts.

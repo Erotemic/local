@@ -10,6 +10,7 @@
       Preserve /etc/ssh/sshd_config, included settings, PAM and existing host keys.
       Generate a persistent hybrid host key if needed; never import a user private key.
       Refuse unsupported service overrides or incompatible production configuration.
+      Preserve explicit algorithm lists and MFA; report hybrid readiness separately.
       {% endif %}
       prepare: stage and validate; leave the distribution listener running.
       enable: switch to local-openssh-server.service with a 10-minute rollback timer.
@@ -68,8 +69,8 @@
       {{ ['/usr/bin/python3', '/opt/openssh/server-control.py',
           ('enable' if openssh_server_action == 'activate' else openssh_server_action)] +
          ([openssh_prefix] if openssh_server_action in ['prepare', 'enable', 'activate'] else []) +
-         (['--allow-add-hybrid-kex'] if openssh_server_action in ['prepare', 'enable', 'activate']
-          and openssh_server_add_hybrid_kex | default(false) | bool else []) }}
+         (['--require-hybrid'] if openssh_server_action in ['prepare', 'enable', 'activate']
+          and openssh_server_require_hybrid | default(false) | bool else []) }}
   register: openssh_server_result
   changed_when: openssh_server_action != 'status' and 'CHANGED:' in openssh_server_result.stdout
   when:

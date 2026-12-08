@@ -131,8 +131,9 @@ bash run_provision.sh -K -e openssh_server_pilot=true
 bash run_provision.sh -K -e openssh_server_action=prepare
 ```
 
-**2. Authorize your hybrid public key.** From a trusted client, if the server
-uses standard `authorized_keys` and the key is not already authorized:
+**2. (Optional) Authorize a hybrid public key.** Existing authorized keys and
+MFA remain in place. If you are authorized to add a new identity and the server
+uses standard `authorized_keys`, copy only the public key from a trusted client:
 
 ```bash
 ssh-copy-id -i ~/.ssh/id_mldsa44_ed25519.pub server.example
@@ -160,42 +161,39 @@ controller waits; no transaction lock is held. From another machine, test a
 fresh connection (not a multiplexed session):
 
 ```bash
-ssh -vvv -o ControlPath=none \
-    -i ~/.ssh/id_mldsa44_ed25519 \
-    -o IdentitiesOnly=yes -o IdentityAgent=none \
-    -o KexAlgorithms=mlkem768x25519-sha256 \
-    -o PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519 \
-    server.example 'hostname; id'
+ssh -v -o ControlMaster=no -o ControlPath=none server.example 'hostname; id'
 ```
 
-For strict hybrid host authentication, also trust the new hybrid host public
-key via an existing trusted session or verified out-of-band fingerprint, then
-add `-o HostKeyAlgorithms=ssh-mldsa44-ed25519`. See the reference for the
-complete trust procedure. Check that the remote version and negotiated
-algorithms are correct, and test any required MFA, SFTP or forwarding.
+Use the normal authorized identity and complete any required MFA. Check the
+remote software version, then test any other access paths you need (SFTP,
+forwarding, etc.). Do not force ML-KEM on a server whose policy excludes it,
+or use `BatchMode=yes` when interactive authentication is required.
 
 Type `confirm` in the waiting server terminal only after your fresh login
 succeeds. Any other response or interrupted run leaves the timer armed, and
 if the timer has already restored stock SSH the confirmation fails. A separate
-`enable`/`confirm` remains available for noninteractive or split workflows.
+`enable`/`confirm` remains available for split workflows. `enable` itself does
+not prompt for confirmation; it leaves the rollback timer armed.
 
-**Legacy KEX allowlists:** If validation reports that the effective server
-policy excludes `mlkem768x25519-sha256`, review that policy. If authorized to
-add this hybrid algorithm, explicitly opt in:
+**Existing cryptographic and MFA policy:** The generated wrapper includes the
+stock configuration and does not override KEX, ciphers, MACs, signature
+allowlists or authentication rules. Explicit global algorithm lists must
+have the same effective values, including order, under both daemons. The
+PAM service is checked when PAM is enabled. Unspecified algorithm defaults
+may evolve with OpenSSH. Missing target hybrid algorithms produce a warning
+rather than blocking activation. This is software migration, not automatic
+cryptographic policy migration.
 
-```bash
-PROVISION_SINGLE_SUDO=1 bash run_provision.sh \
-    -e openssh_server_action=activate \
-    -e openssh_server_add_hybrid_kex=true
-```
+If you require hybrid readiness before switching, add
+`-e openssh_server_require_hybrid=true`. This is a validation condition only;
+it neither modifies the allowlists nor requires every subsequent login to use
+hybrid algorithms. See the reference for testing fully hybrid connections
+when the existing policy permits them.
 
-This adds only that algorithm (at the front of the existing effective KEX
-list), in `/etc/local-openssh-server/sshd_config`. It leaves the Ubuntu
-configuration and all other effective KEX entries unchanged. The generated
-explicit list takes precedence over future changes to the included stock
-`KexAlgorithms` setting; review it whenever changing KEX policy. Do not use
-this option to override an organizational restriction without authorization.
-All other production policy checks remain enforced.
+The old `openssh_server_add_hybrid_kex=true` override is retired. If it was
+used during an earlier cutover, let a pending transaction roll back (or
+explicitly roll back a confirmed one) before reactivating. The role will not
+rewrite a running server's configuration to remove that override.
 
 **Status and recovery:**
 
