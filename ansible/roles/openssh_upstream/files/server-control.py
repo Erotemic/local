@@ -126,12 +126,24 @@ def effective(binary, config):
     p = run(binary, '-T', '-f', config)
     require(not re.search(r'unsupported option|bad configuration option', p.stderr, re.I),
             f'Unsupported configuration: {p.stderr}')
+    return parse_effective_config(p.stdout), p.stdout
+
+
+def parse_effective_config(text):
+    """Normalize differences in how OpenSSH versions print their config."""
     result = {}
-    for line in p.stdout.splitlines():
-        name, sep, value = line.partition(' ')
-        if sep:
-            result.setdefault(name, []).append(value)
-    return result, p.stdout
+    for line in text.splitlines():
+        fields = line.split(None, 1)
+        if len(fields) != 2:
+            continue
+        name, value = fields
+        name = name.lower()
+        # OpenSSH 8.9/9.6 print the old spelling for PERMIT_NO_PASSWD;
+        # OpenSSH 10.6 prints the preferred spelling for the same policy.
+        if name == 'permitrootlogin' and value == 'without-password':
+            value = 'prohibit-password'
+        result.setdefault(name, []).append(value)
+    return result
 
 
 def stock_snapshot():
@@ -249,9 +261,13 @@ def stage(prefix):
     changed |= managed_write(CONF, config)
     binary = f'{prefix}/sbin/sshd'
     new, new_text = effective(binary, CONF)
-    for name in POLICY:
-        require(sorted(old.get(name, [])) == sorted(new.get(name, [])),
-                f'Production policy differs for {name}: stock={old.get(name)}, upstream={new.get(name)}. Review configuration.')
+    differences = [
+        f'{name}: stock={old.get(name)}, upstream={new.get(name)}'
+        for name in POLICY
+        if sorted(old.get(name, [])) != sorted(new.get(name, []))
+    ]
+    require(not differences, 'Production policy differs for:\n  ' +
+            '\n  '.join(differences) + '\nReview configuration.')
     require(all(str(k) in new.get('hostkey', []) for k in keys), 'New daemon does not retain all host keys.')
     for name, alg in [('kexalgorithms', KEX), ('hostkeyalgorithms', HYBRID), ('pubkeyacceptedalgorithms', HYBRID)]:
         require(alg in ','.join(new.get(name, [])).split(','),
