@@ -5,7 +5,7 @@
   ansible.builtin.debug:
     msg: |-
       {{ 'DRY RUN: would perform' if ansible_check_mode else 'Production server action:' }} {{ openssh_server_action }}.
-      {% if openssh_server_action in ['prepare', 'enable'] %}
+      {% if openssh_server_action in ['prepare', 'enable', 'activate'] %}
       Versioned server: {{ openssh_prefix }}/sbin/sshd
       Preserve /etc/ssh/sshd_config, included settings, PAM and existing host keys.
       Generate a persistent hybrid host key if needed; never import a user private key.
@@ -13,6 +13,7 @@
       {% endif %}
       prepare: stage and validate; leave the distribution listener running.
       enable: switch to local-openssh-server.service with a 10-minute rollback timer.
+      activate: enable, then wait for explicit confirmation after a fresh port-22 login.
       confirm: only after a fresh port-22 login; keep the new daemon at boot.
       rollback: restore original stock service/socket activation.
       Ordinary provisioning does not change the selected server.
@@ -47,7 +48,7 @@
     group: root
     mode: '0755'
   when:
-    - openssh_server_action in ['prepare', 'enable']
+    - openssh_server_action in ['prepare', 'enable', 'activate']
     - not ansible_check_mode
 
 - name: Require a previously prepared production helper for recovery operations
@@ -64,8 +65,11 @@
   become_user: root
   ansible.builtin.command:
     argv: >-
-      {{ ['/usr/bin/python3', '/opt/openssh/server-control.py', openssh_server_action] +
-         ([openssh_prefix] if openssh_server_action in ['prepare', 'enable'] else []) }}
+      {{ ['/usr/bin/python3', '/opt/openssh/server-control.py',
+          ('enable' if openssh_server_action == 'activate' else openssh_server_action)] +
+         ([openssh_prefix] if openssh_server_action in ['prepare', 'enable', 'activate'] else []) +
+         (['--allow-add-hybrid-kex'] if openssh_server_action in ['prepare', 'enable', 'activate']
+          and openssh_server_add_hybrid_kex | default(false) | bool else []) }}
   register: openssh_server_result
   changed_when: openssh_server_action != 'status' and 'CHANGED:' in openssh_server_result.stdout
   when:
@@ -81,3 +85,48 @@
   ansible.builtin.debug:
     msg: 'No production server transaction helper installed. Inspect the stock ssh.service and ssh.socket using systemctl.'
   when: openssh_server_action == 'status' and not openssh_server_helper.stat.exists
+
+# The enable command has exited and released its lock. The independent
+# systemd rollback timer remains armed while the controller waits for input.
+# Never confirm automatically, including noninteractive runs or Ctrl-C.
+- name: Wait for explicit confirmation of a fresh remote SSH login
+  ansible.builtin.pause:
+    prompt: |-
+      Keep this session open. From a different machine, test a new SSH login
+      to port 22 with ControlPath=none and your intended authentication policy.
+      Verify the remote version and any required hybrid/MFA authentication.
+      The rollback timer continues running. Type confirm only if the test succeeds.
+      Any other input leaves rollback armed.
+  become: false
+  register: openssh_activation_answer
+  when:
+    - not ansible_check_mode
+    - openssh_server_action == 'activate'
+    - "'Transaction: pending' in (openssh_server_result.stdout_lines | default([]))"
+
+- name: Confirm the pending production activation after operator verification
+  become: true
+  become_user: root
+  ansible.builtin.command:
+    argv: ['/usr/bin/python3', '/opt/openssh/server-control.py', 'confirm']
+  register: openssh_activation_confirmation
+  changed_when: "'CHANGED:' in openssh_activation_confirmation.stdout"
+  when:
+    - not ansible_check_mode
+    - openssh_server_action == 'activate'
+    - "'Transaction: pending' in (openssh_server_result.stdout_lines | default([]))"
+    - (openssh_activation_answer.user_input | default('') | trim) == 'confirm'
+
+- name: Report guided activation confirmation
+  ansible.builtin.debug:
+    msg: '{{ openssh_activation_confirmation.stdout_lines }}'
+  when: openssh_activation_confirmation.stdout_lines is defined
+
+- name: Report an unconfirmed guided activation
+  ansible.builtin.fail:
+    msg: 'Activation was not confirmed. Automatic rollback remains armed unless it has already run. Use status to inspect.'
+  when:
+    - not ansible_check_mode
+    - openssh_server_action == 'activate'
+    - "'Transaction: pending' in (openssh_server_result.stdout_lines | default([]))"
+    - (openssh_activation_answer.user_input | default('') | trim) != 'confirm'

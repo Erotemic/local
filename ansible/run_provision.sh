@@ -54,6 +54,14 @@ bash run_provision.sh -K -e openssh_server_pilot=true
 # Prepare the normal port-22 daemon; preserve the running stock service.
 bash run_provision.sh -K -e openssh_server_action=prepare
 
+# Guided activation: test a fresh remote login, then type confirm at the prompt.
+# One sudo authentication with PROVISION_SINGLE_SUDO=1; no separate prepare needed.
+PROVISION_SINGLE_SUDO=1 bash run_provision.sh -e openssh_server_action=activate
+
+# Only if authorized to add ML-KEM to an existing legacy KEX allowlist:
+PROVISION_SINGLE_SUDO=1 bash run_provision.sh \
+    -e openssh_server_action=activate -e openssh_server_add_hybrid_kex=true
+
 # Cut over with automatic rollback in 10 minutes. Keep the old session open.
 bash run_provision.sh -K -e openssh_server_action=enable
 

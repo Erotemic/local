@@ -634,6 +634,27 @@ its credentials or configuration.
 
 ## Production server activation (explicit opt-in)
 
+For the normal interactive workflow, use `openssh_server_action=activate`.
+It performs `enable` and then uses the standard Ansible `pause` action to
+request the exact word `confirm` after a fresh remote login. The server
+transaction helper exits before the pause; the ten-minute rollback timer
+is independent and is not reset. If the operator declines or the terminal
+is lost, confirmation is not performed. The separate commands below remain
+available. With `PROVISION_SINGLE_SUDO=1`, the guided action is one privileged
+controller invocation; `prepare` and the isolated pilot are optional.
+
+If the effective upstream KEX list lacks ML-KEM, validation fails by default
+and prints the list. `openssh_server_add_hybrid_kex=true` is an explicit
+authorization to prepend only `mlkem768x25519-sha256` to that effective list.
+The generated upstream-only configuration takes precedence over the included
+stock KEX directive; future changes to that directive must be reviewed against
+this explicit list. The distro config is not edited. The helper validates the
+exact resulting list and all existing security-sensitive policy checks before
+arming rollback or changing either listener. It does not change host-key or
+user-signature allowlists. If the new server is already selected, activate
+retains its existing configuration rather than rewriting a live daemon.
+
+
 After the isolated pilot and a cross-machine login using your actual hybrid
 identity succeed, use this operation to make the verified upstream daemon
 serve the normal port 22. The existing SSH connection should stay open; keep

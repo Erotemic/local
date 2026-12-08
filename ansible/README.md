@@ -121,97 +121,81 @@ Install the software first (step 1 of client side setup). Production server acti
 never download, compile, update the client selection or change the pinned
 release. Keep a console recovery path and the existing SSH session open.
 
-**1. Test the installed daemon without replacing port 22.** On the server:
+**1. (Optional) Pilot or prepare before activation.** These are useful when
+checking a new build, a new platform or a complicated server configuration,
+but are not prerequisites. The activation command itself prepares and validates
+production configuration. To run either separately:
 
 ```bash
 bash run_provision.sh -K -e openssh_server_pilot=true
-```
-
-This temporary loopback-only pilot checks hybrid KEX, host/user authentication,
-command execution, SFTP and rejection of classical-only alternatives. It
-normally stops itself. See [pilot details](docs/openssh-reference.md#temporary-server-integration-test-opt-in)
-for the optional cross-machine test with your actual public key.
-
-**2. Prepare the production configuration.** On the server:
-
-```bash
 bash run_provision.sh -K -e openssh_server_action=prepare
 ```
 
-This creates a persistent hybrid host key, preserves the stock SSH policy and
-host keys, checks both daemons' effective configuration, and stages service
-units. **The stock server remains active.** Review errors before proceeding.
-
-**3. Authorize your hybrid key and establish host trust.** On the client,
-set your actual host alias and installed identity path. For example:
+**2. Authorize your hybrid public key.** From a trusted client, if the server
+uses standard `authorized_keys` and the key is not already authorized:
 
 ```bash
-HOST=server.example
-KEY="$HOME/.ssh/id_mldsa44_ed25519"
-TRUST="$HOME/.ssh/known_hosts.$HOST.hybrid"
-
-# If not already authorized and the server uses standard authorized_keys:
-ssh-copy-id -i "$KEY.pub" "$HOST"
-
-# Retrieve the public host key over the existing trusted connection.
-HOST_KEY=$(ssh -o StrictHostKeyChecking=yes -o ControlPath=none "$HOST" \
-    cat /etc/ssh/ssh_host_mldsa44_ed25519_key.pub) &&
-    [[ "$HOST_KEY" == ssh-mldsa44-ed25519\ * ]] &&
-    (umask 077; printf '%s %s\n' "$HOST" "$HOST_KEY" > "$TRUST")
-
-/opt/openssh/current/bin/ssh-keygen -lf "$TRUST"
+ssh-copy-id -i ~/.ssh/id_mldsa44_ed25519.pub server.example
 ```
 
-Compare the fingerprint with the output from prepare. Do not send your
-private key or trust an unauthenticated `ssh-keyscan`. Keep the stock host
-keys trusted as well. If the server uses another authorization mechanism,
-use that instead of `ssh-copy-id`.
+Use your actual key and host alias. Keep the old keys trusted. Keep an existing
+session open and a console recovery path available.
 
-**4. Enable upstream SSH as the active port-22 server.** On the server:
+**3. Activate and confirm in one invocation.** On the server:
 
 ```bash
-bash run_provision.sh -K -e openssh_server_action=enable
+bash run_provision.sh -K -e openssh_server_action=activate
 ```
 
-Expect `CHANGED: upstream SSH owns port 22. Rollback is armed for 10 minutes.`
-The upstream server is active but not yet committed. If the command fails,
-inspect status; do not run confirm. The rollback timer restores stock SSH
-if the switch is not confirmed. Repeated enable does not extend the timer.
-
-**5. Verify a fresh connection from the client.** In the same client shell
-where `HOST`, `KEY` and `TRUST` were set:
+For hardware-backed sudo, the whole guided activation takes one foreground
+sudo invocation (not one authentication per task):
 
 ```bash
-ssh -vv -o ControlPath=none "$HOST" 'hostname; id'
+PROVISION_SINGLE_SUDO=1 bash run_provision.sh -e openssh_server_action=activate
+```
 
-/opt/openssh/current/bin/ssh -vvv -p 22 \
-    -o ControlMaster=no -o ControlPath=none \
-    -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes \
-    -o "HostKeyAlias=$HOST" -o "UserKnownHostsFile=$TRUST" \
-    -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes \
-    -o UpdateHostKeys=no \
+The command prepares, validates, switches port 22, arms a ten-minute rollback
+timer, and pauses for operator confirmation. The timer keeps running while the
+controller waits; no transaction lock is held. From another machine, test a
+fresh connection (not a multiplexed session):
+
+```bash
+ssh -vvv -o ControlPath=none \
+    -i ~/.ssh/id_mldsa44_ed25519 \
+    -o IdentitiesOnly=yes -o IdentityAgent=none \
     -o KexAlgorithms=mlkem768x25519-sha256 \
-    -o HostKeyAlgorithms=ssh-mldsa44-ed25519 \
     -o PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519 \
-    -i "$KEY" "$HOST" 'hostname; id'
+    server.example 'hostname; id'
 ```
 
-The ordinary connection should report the new remote version. The strict
-connection must authenticate and execute the command with all three hybrid
-layers. If your production policy requires additional interactive factors,
-remove `BatchMode=yes` and test the actual MFA flow. Check any required SFTP,
-forwarding, other users or Match-specific access before confirming.
+For strict hybrid host authentication, also trust the new hybrid host public
+key via an existing trusted session or verified out-of-band fingerprint, then
+add `-o HostKeyAlgorithms=ssh-mldsa44-ed25519`. See the reference for the
+complete trust procedure. Check that the remote version and negotiated
+algorithms are correct, and test any required MFA, SFTP or forwarding.
 
-**6. Confirm on the server.** Only after the fresh connection succeeds:
+Type `confirm` in the waiting server terminal only after your fresh login
+succeeds. Any other response or interrupted run leaves the timer armed, and
+if the timer has already restored stock SSH the confirmation fails. A separate
+`enable`/`confirm` remains available for noninteractive or split workflows.
+
+**Legacy KEX allowlists:** If validation reports that the effective server
+policy excludes `mlkem768x25519-sha256`, review that policy. If authorized to
+add this hybrid algorithm, explicitly opt in:
 
 ```bash
-bash run_provision.sh -K -e openssh_server_action=confirm
+PROVISION_SINGLE_SUDO=1 bash run_provision.sh \
+    -e openssh_server_action=activate \
+    -e openssh_server_add_hybrid_kex=true
 ```
 
-This makes the new listener persistent and disarms automatic rollback.
-The server uses the absolute versioned binary, not the movable client
-symlink. The migration preserves classical compatibility; strict hybrid
-policy can be configured separately after validating all required clients.
+This adds only that algorithm (at the front of the existing effective KEX
+list), in `/etc/local-openssh-server/sshd_config`. It leaves the Ubuntu
+configuration and all other effective KEX entries unchanged. The generated
+explicit list takes precedence over future changes to the included stock
+`KexAlgorithms` setting; review it whenever changing KEX policy. Do not use
+this option to override an organizational restriction without authorization.
+All other production policy checks remain enforced.
 
 **Status and recovery:**
 
@@ -261,7 +245,7 @@ sudo /usr/bin/python3 /opt/openssh/server-control.py rollback
 ```
 
 `prepare` does not activate; `enable` activates with rollback pending;
-`confirm` commits; `rollback` restores the original service/socket. A status
+`activate` combines enable and operator-confirmed commit; `confirm` commits; `rollback` restores the original service/socket. A status
 of `not activated` means there is no managed activation to confirm. See
 [production transition details](docs/openssh-reference.md#production-server-activation-explicit-opt-in)
 for constraints, reloads and upgrades.
