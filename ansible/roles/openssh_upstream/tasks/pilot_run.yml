@@ -6,10 +6,17 @@
   ansible.builtin.assert:
     quiet: true
     that:
-      - ansible_facts.user_id is match('^[a-zA-Z_][a-zA-Z0-9_-]*$')
+      # The literal name is used in AllowUsers and user@host. Permit dotted
+      # login names, but reject pattern metacharacters and whitespace.
+      - ansible_facts.user_id is regex('[a-zA-Z_][a-zA-Z0-9_.-]*', match_type='fullmatch')
       - ansible_facts.user_id != 'root'
+      - ansible_facts.user_uid | int > 0
       - ansible_facts.service_mgr == 'systemd'
-    fail_msg: 'Run the pilot as your normal login account on Ubuntu with systemd.'
+    fail_msg: >-
+      The pilot requires a non-root login account with a literal SSH username
+      (letters, digits, underscores, periods and hyphens) on Ubuntu with systemd.
+      Account: {{ ansible_facts.user_id | to_json }}; UID: {{ ansible_facts.user_uid }};
+      service manager: {{ ansible_facts.service_mgr }}.
 
 - name: Inspect the test listener before doing anything privileged
   ansible.builtin.command:
