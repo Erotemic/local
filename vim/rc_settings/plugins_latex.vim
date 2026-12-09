@@ -66,7 +66,6 @@
 let g:LatexBox_Folding = 0
 let g:LatexBox_personal_latexmkrc = 1
 let g:LatexBox_latexmk_async = 1
-let g:LatexBox_viewer = "okular --unique"
 
 "let g:LatexBox_latexmk_preview_continuously = 1
 let g:LatexBox_latexmk_preview_continuously = 0
@@ -80,6 +79,56 @@ let g:LatexBox_build_dir = "build"
 let g:LatexBox_quickfix = 2
 
 
+let g:LatexBox_viewer = "evince"
+let g:LatexBox_latexmk_options = "-synctex=1"
+
+function! LatexBoxEvinceSearch()
+    let l:script =<< trim PY
+        import dbus
+        import sys
+        from pathlib import Path
+
+        pdf, tex, line = sys.argv[1:]
+        bus = dbus.SessionBus()
+
+        daemon = bus.get_object(
+            "org.gnome.evince.Daemon",
+            "/org/gnome/evince/Daemon",
+        )
+
+        owner = daemon.FindDocument(
+            Path(pdf).absolute().as_uri(),
+            True,
+            dbus_interface="org.gnome.evince.Daemon",
+        )
+
+        window = bus.get_object(
+            owner, "/org/gnome/evince/Window/0"
+        )
+
+        window.SyncView(
+            str(Path(tex).absolute()),
+            (int(line), 1),
+            dbus.UInt32(0),
+            dbus_interface="org.gnome.evince.Window",
+        )
+    PY
+
+    let l:cmd = '/usr/bin/python3 -c '
+        \ . shellescape(join(l:script, "\n"))
+        \ . ' ' . shellescape(LatexBox_GetOutputFile())
+        \ . ' ' . shellescape(expand('%:p'))
+        \ . ' ' . line('.')
+
+    let l:result = system(l:cmd)
+    if v:shell_error
+        echoerr l:result
+    endif
+endfunction
+
+autocmd FileType tex nnoremap <buffer> <silent> <Leader>ls :call LatexBoxEvinceSearch()<CR>
+
+
 " -------------------------------------------------------------------------
 " HISTORICAL: custom Okular SyncTeX forward search
 "
@@ -87,6 +136,7 @@ let g:LatexBox_quickfix = 2
 " Keep the implementation with its original references so it is easy to
 " reconstruct if forward-search is wanted again.
 " -------------------------------------------------------------------------
+"let g:LatexBox_viewer = "okular --unique"
 
 " function! MySyncTexForward()
 "     # okular --unique /media/joncrall/flash1/smart_watch_dvc/papers/smart_phase1_final_report/watch-ph1-final.pdf\#src:1000/media/joncrall/flash1/smart_watch_dvc/papers/smart_phase1_final_report/TA-2/task-1.5.1-bas.tex
